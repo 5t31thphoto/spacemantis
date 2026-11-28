@@ -1,13 +1,16 @@
 #pragma once
-#include <stdlib.h>
+// Host stand-in for the Arduino core: just what the firmware touches. Each harness defines the clock.
 #include "esp_sdk_macros.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
 uint32_t millis();
-inline void *ps_calloc(size_t n, size_t sz) { return calloc(n, sz); }
-inline uint32_t micros() { static uint32_t k = 0x1234567u; k = k * 1664525u + 1013904223u; return k ^ (millis() * 1000u); }
+uint32_t micros();
 void delay(uint32_t ms);
+uint32_t esp_random();
+inline void *ps_calloc(size_t n, size_t sz) { return calloc(n, sz); }
 struct EspClass { uint64_t getEfuseMac() { return 0x1234567890ABull; } };
 extern EspClass ESP;

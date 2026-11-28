@@ -6,6 +6,8 @@ SpaceMantis is an Elite-like game with the spreadsheet hidden underneath the fli
 
 > **See what is here → commit by flying or one verb → dive or deal → progress ticks → die lost but not erased → until depth is the real map.**
 
+**One firmware, three worlds.** Space is home. A terrestrial world can be walked (the surface is MantisPlanet: fish, jar bugs, scan creatures); an ocean world can be dived (the depths are Seadiver). All three run on one engine (`src/core`) and hand off to each other through a director (`src/main.cpp`): PROBE a world from orbit, fly on in, beam down, explore, call the ship, and you're back in orbit with what you found.
+
 ## The rules
 
 - **No course plotting.** Navigation is semantic gates plus subspace depth.
@@ -84,16 +86,36 @@ Combat is a short resolve, not a dogfight simulator. Weapons, shields, career ra
 
 Aim for the blue gate in front of the slot, or tap DOCK. The board is thin: refuel/repair and sell/buy are business, and you stay docked. Taking work, buying a rumor or taking the board's opportunity **sets your course**: you are taxied out with that destination's gate waiting right in front of you.
 
+## Worlds you can go down to
+
+Some systems have a **world** beside (or instead of) the gas giant: a terrestrial world or an ocean world. Each is made from its seed by a **recipe** (`src/core/recipe.cpp`), the same world every time you come back until the universe is wiped. The recipe colours the sphere you see from orbit exactly as the ground will be: its leaves, grass, rock, water, sky and sun, its creatures and flowers, which biomes its land leans toward, its climate (lakes, snow, sand, mist, glowing moss), how fast its day turns and how high its sun climbs.
+
+Terrestrial: Verdant, Amethyst Jungle, Rust Desert, Glacial, Crimson Forest, Gloaming (endless dusk, the forest glows), Golden Savanna, Ash World, Coral Bloom, Azure. Oceans: Tropical, Abyssal, Frozen, Violet Sea, Emerald Sea, Rose Sea.
+
+- **PROBE.** Fly toward a world and it locks on; tap PROBE. A toast names it ("A ROSE SEA") with what it's like and how much lives there. The first probe of a world logs it in the pilot's **logbook** and pays exploration data.
+- **EXCURSION.** Keep flying in (closer than about 0.7 of its radius above the surface) and the verb becomes EXCURSION: the ship turns to the world and takes you all the way down.
+- **Or fly it yourself.** A world you can land on doesn't fight you: fly lower and lower until the surface is right there, and you're down.
+- **The beam-down.** The camera pulls back to your ship skimming low over the curve of the world; the teal transporter beam takes you down, the camera follows it, and the world fades in around you. On an ocean world the sub drops away from the ship on a plum beam full of cyan sparks.
+- **On a planet** (MantisPlanet's controls): walk, fish, jar bugs. **Tap a creature to scan it**: the brackets close on it while it's read; every world names its own species. **Hold A** to call the ship: it comes down out of the sky (whichever ship you're flying), and the teal beam takes you back up. (Tap A is still the screenshot.)
+- **In an ocean** (Seadiver's controls): dive, scan what lives there. **Hold A** for the chart and tap **RECALL SUB**: the plum beam comes down through the water and takes you home.
+- **Back in orbit**, high above the world. Specimens ride in the hold; the data is already safe in the logbook.
+
+Everything logged pays: a probed world, a creature scanned, a fish landed, a bug jarred (more for a species that world has never shown you). The logbook rides in the escape pod with the license: **exploration data is never lost**. Sell it at any station or outpost board (SELL HAUL + DATA). Hold C on the license for the journal, and again for the **worlds log**: every world probed, its type, its life, how many species you logged there.
+
 ## The money
 
 - Real-space exploring (unheard-of places, hails, rescues) mostly pays **experience**.
 - A way through **depth 2+** pays on arrival: roughly 90 / 280 / 700 credits for depth 2 / 3 / 4, half again for a place nobody had heard of.
 - **Charting** a deep landmark for the first time pays 70 × depth²: up to about 1,100 credits for the deepest.
 - The **ghost fleet** in the Deep Cove trades in fixed points, not goods. They ignore pilots who still count stars.
+- **Exploration data** (probes, scans, catches) sells at any board, and pays Wanderer experience. It survives the loss of the ship.
+- **Specimens**: alien fish and insects brought back up ride in the hold and sell at any station; the deep outposts pay more for the strange.
 
-## Haptics
+## Sound and haptics
 
-The Core2's vibration motor is the soundtrack. Layers hum and throb: a tidal pulse near heavy bodies, a tearing hum that builds as a portal approaches, the pressure of subspace, a heartbeat below the roads. One-shots pop and thud: weapon fire, hits, the thread of a gate, the purr of docking. On a portal crossing the hum peaks, then cuts to total silence.
+Space has a voice now, on the same synth as the worlds below (`src/space/sound.cpp`): the drive rising with speed, each layer of subspace its own breathing chord, a throb near heavy bodies, a tearing sweep at portals, a voice for every verb (fire, hits, booms, hails, gates, docking, the probe's ping, the transporter), and the shared score: a long steady flight builds a passage; a fight or a dock hushes it. Long-press the screen anywhere to mute; the setting is shared by all three worlds.
+
+The Core2's vibration motor is the low end. Layers hum and throb: a tidal pulse near heavy bodies, a tearing hum that builds as a portal approaches, the pressure of subspace, a heartbeat below the roads. One-shots pop and thud: weapon fire, hits, the thread of a gate, the purr of docking. On a portal crossing the hum peaks, then cuts to total silence.
 
 ## Hidden spreadsheet
 
@@ -176,12 +198,41 @@ The project keeps the supplied Mantis GitHub/PlatformIO structure and the suppli
 
 The workflow directory is intentionally preserved exactly as supplied by the project template.
 
-### Host tools
-
-`tools/host/` compiles the real `src/` game logic against small desktop stubs. It needs only `g++`.
+### Source layout
 
 ```text
-tools/host/run.sh             # soak: a bot pilot flies 6 seeds x 2 simulated hours
+src/main.cpp      the director: one world at a time, the handoffs between them
+src/core/         the engine every world shares
+    frame, display   the 160x120 indexed frame and the core-0 LCD streaming pipeline (+ the overlay)
+    audio, music     the synth host (master bus, events, speaker task) and the conductor every world cues
+    dsp              oscillators, filters, reverb, tape echo
+    haptics          one motor engine (layers, one-shots, gestures, taps); each world adds its vocabulary
+    input            the tilt stick, the touch pad, the throttle slider (the ship and the sub share them)
+    route            the biome route planner (segments, heading streaks, specials, blending)
+    noise            hashes, value noise, the sky clock
+    recipe           world recipes: what kind of world a seed makes, and how it looks
+    logbook          exploration that survives anything: worlds, species, unsold data
+    world            the ticket down and the haul back; the hardware boot
+    font, mem, card, settings
+src/space/        SpaceMantis (worlds.inc: probe, excursion, the beam-down, the return)
+src/planet/       MantisPlanet (visit.inc: the scanner, the haul, calling the ship)
+src/sea/          Seadiver (visit.inc: scans to the logbook, RECALL SUB)
+```
+
+The two worlds below allocate their big buffers when you arrive and give them back when you leave (`core::worldAlloc`), so the whole game's static RAM (~61 KB of .data + .bss) is less than MantisPlanet's alone.
+
+### Host tools
+
+`tools/host/` compiles the real `src/` against small desktop stubs. It needs only `g++` (and Python + Pillow for the PNG renders).
+
+```text
+tools/host/run_all.sh [quick]   # everything below
+tools/host/devcheck.sh          # every source down its device path (HOST undefined), syntax only
+tools/host/game/run.sh          # the whole firmware: space -> planet -> space -> same world -> sea -> space
+tools/host/space/run.sh         # soak: a bot pilot flies 6 seeds x 2 simulated hours
+tools/host/space/worldsnap.cpp  # frames of the world flow: approach, probe, excursion, beam-down, return, records
+tools/host/planet/run.sh        # MantisPlanet's suite, incl. 59 golden frames (pixel-identical to the reference)
+tools/host/sea/run.sh           # Seadiver's suite and soak
 ```
 
 The soak fails on a stuck trip, a theater that never resolves, NaN positions, broken sheet ranges, or non-ASCII text reaching the display font. `docksweep.cpp` tests the docking computer from random approaches. `snap.cpp` + `render.py` render scripted frames of every state to PNG for a look check. `tests.sh` runs the focused tests: job completion, lanes and the atlas, saves across power cycles, and the deep encounters.
