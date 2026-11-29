@@ -195,7 +195,9 @@ int main(int argc, char** argv) {
   place(B_MEADOW, 0.55f, 1.6f, 0.95f, 0.9f, 0.8f, -1.f); fingerprint("storm", false);
   place(B_LAKES, 0.30f, 0.4f, 0.4f, 0.f, 0.f, 0.8f); fingerprint("fog", false);
   place(B_TAIGA, 0.45f, 0.9f, 0.8f, 0.7f, 0.f, -1.f); fingerprint("snowfall", false);
-  place(B_FOREST, 0.95f, 0.4f, 0.95f, 0.8f, 0.6f, 0.3f); renderSetFlashlight(true); for (int i = 0; i < 10; i++) frame(0, 0); fingerprint("flashlight", false); renderSetFlashlight(false);
+  place(B_FOREST, 0.95f, 0.4f, 0.95f, 0.8f, 0.6f, 0.3f); renderSetFlashlight(true); for (int i = 0; i < 10; i++) frame(0, 0);
+  { uint16_t* o = core::overlayBuffer(); core::overlayClear(); int a, b, c, d; renderTorch(o, a, b, c, d); core::overlayEnable(true); }   // (the torch is on the overlay)
+  fingerprint("flashlight", true); core::overlayClear(); core::overlayEnable(false); renderSetFlashlight(false);
   place(B_LAKES, 0.70f, 0.f, 0.3f, 0.f, 0.f, -1.f); fishingTestFight(1, 6.f, currentYaw, 3u); for (int i = 0; i < 12; i++) frame(0, 0); fingerprint("fishing", false);
   for (int i = 0; i < 400 && fishingActive(); i++) frame(0, 0);
   FishSpec f; fishMake(f, 4242u, WATER_LAKE, B_LAKES, 2); trophyBuild(f); core::overlayEnable(true); frame(0, 0); fingerprint("trophy", true); core::overlayEnable(false);

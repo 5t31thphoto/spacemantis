@@ -3932,7 +3932,7 @@ static void drawShipArt(uint8_t t, int x, int y, int scale) {
     }
     return;
   }
-  const ShipArt *a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE : t == sm::SHIP_MALTESE ? &SHIP_MALTESE : &SHIP_GHOST;
+  const ShipArt *a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR_get() : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE_get() : t == sm::SHIP_MALTESE ? &SHIP_MALTESE_get() : &SHIP_GHOST_get();
   int ox = x + (bw - a->w / scale) / 2, oy = y + (bh - a->h / scale) / 2;
   for (int j = 0; j < a->h; j += scale) for (int i = 0; i < a->w; i += scale) {
     uint8_t ix = a->px[j * a->w + i];
@@ -3944,7 +3944,7 @@ static void drawShipArt(uint8_t t, int x, int y, int scale) {
 static void drawMounts(uint8_t t, int x, int y) {
   int w = SHIP_ART_W, h = SHIP_ART_H;
   if (t != sm::SHIP_MANTIS) {
-    const ShipArt *a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE : t == sm::SHIP_MALTESE ? &SHIP_MALTESE : &SHIP_GHOST;
+    const ShipArt *a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR_get() : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE_get() : t == sm::SHIP_MALTESE ? &SHIP_MALTESE_get() : &SHIP_GHOST_get();
     w = a->w; h = a->h;
   }
   int ox = x + (156 - w) / 2, oy = y + (83 - h) / 2;
@@ -5244,7 +5244,7 @@ static void drawRemoteShip(const Obj &o) {
   uint8_t t = o.uses < sm::SHIP_COUNT ? o.uses : 0;
   int aw = SHIP_ART_W, ah = SHIP_ART_H;
   const ShipArt *a = nullptr;
-  if (t != sm::SHIP_MANTIS) { a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE : t == sm::SHIP_MALTESE ? &SHIP_MALTESE : &SHIP_GHOST; aw = a->w; ah = a->h; }
+  if (t != sm::SHIP_MANTIS) { a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR_get() : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE_get() : t == sm::SHIP_MALTESE ? &SHIP_MALTESE_get() : &SHIP_GHOST_get(); aw = a->w; ah = a->h; }
   float w = clampf(14.f * FOCAL / z, 6.f, 140.f), h = w * ah / aw;
   bool flip = dot(o.o.f, shipB.r) < 0.f;   // heading left on screen: mirror the side view
   int x0 = (int)(sx - w / 2), y0 = (int)(sy - h / 2), iw = (int)w, ih = (int)h;

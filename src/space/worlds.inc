@@ -181,7 +181,7 @@ static void drawShipSide(int cx, int cy, float wpx, bool flip) {
   uint8_t t = sm::sheet().activeShip;
   const ShipArt *a = nullptr;
   int aw = SHIP_ART_W, ah = SHIP_ART_H;
-  if (t != sm::SHIP_MANTIS) { a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE : t == sm::SHIP_MALTESE ? &SHIP_MALTESE : &SHIP_GHOST; aw = a->w; ah = a->h; }
+  if (t != sm::SHIP_MANTIS) { a = t == sm::SHIP_FALCOR ? &SHIP_FALCOR_get() : t == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE_get() : t == sm::SHIP_MALTESE ? &SHIP_MALTESE_get() : &SHIP_GHOST_get(); aw = a->w; ah = a->h; }
   int iw = (int)wpx, ih = iw * ah / aw, x0 = cx - iw / 2, y0 = cy - ih / 2;
   for (int j = 0; j < ih; j++) for (int i = 0; i < iw; i++) {
     int u = (flip ? iw - 1 - i : i) * aw / iw, v = j * ah / ih;
@@ -356,7 +356,7 @@ static void transitTick() {
   {   // the ship's side view: it comes back down for you
     uint8_t st = sm::sheet().activeShip;
     if (st == sm::SHIP_MANTIS) tk.ship = core::Sprite{(uint16_t)SHIP_ART_W, (uint16_t)SHIP_ART_H, nullptr, nullptr, SHIP_ART};
-    else { const ShipArt *a = st == sm::SHIP_FALCOR ? &SHIP_FALCOR : st == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE : st == sm::SHIP_MALTESE ? &SHIP_MALTESE : &SHIP_GHOST;
+    else { const ShipArt *a = st == sm::SHIP_FALCOR ? &SHIP_FALCOR_get() : st == sm::SHIP_HONEYBEE ? &SHIP_HONEYBEE_get() : st == sm::SHIP_MALTESE ? &SHIP_MALTESE_get() : &SHIP_GHOST_get();
            tk.ship = core::Sprite{a->w, a->h, a->pal, a->px, nullptr}; }
   }
   tk.worldKey = b.seed;

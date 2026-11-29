@@ -1,6 +1,7 @@
 #!/bin/sh
 # Every desktop test of the game, in one go (CI runs this before building the firmware).
 #   devcheck   every source down its device path (HOST undefined), syntax only
+#   artpack    every packed image unpacks to its original bytes
 #   game       the whole firmware through the director: space -> planet -> space -> sea -> space
 #   memprobe   the heap, world by world, and a leak guard over many trips
 #   duoland    two copies of the whole game in one shared sky (signals): landing from it, alone and together
@@ -11,6 +12,7 @@
 cd "$(dirname "$0")"
 set -e
 sh devcheck.sh
+sh art/artpack_test.sh | tail -n 1
 sh game/run.sh
 sh game/memprobe.sh | tail -n 2
 sh game/duoland.sh > /tmp/duoland.out || { cat /tmp/duoland.out; exit 1; }; tail -n 2 /tmp/duoland.out
