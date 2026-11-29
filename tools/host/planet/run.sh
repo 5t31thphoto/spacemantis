@@ -25,9 +25,6 @@ g++ -std=gnu++17 -O2 -DHOST -I../stubs -I$S -I. cachetest.cpp $SRCS -o /tmp/cach
 # quality soaks: placement in all 17 biomes, way-finding in all 8 directions
 g++ -std=gnu++17 -O2 -DHOST -I../stubs -I$S -I. soak.cpp $SRCS -o /tmp/soak
 /tmp/soak
-# drag to align: sliding the world back into line teaches the drift tracker
-g++ -std=gnu++17 -O2 -DHOST -I../stubs -I$S -I. aligntest.cpp $SRCS -o /tmp/aligntest
-/tmp/aligntest
 # the sun's arc reads as the time of day (east at dawn, out of view through the middle of the day, west at dusk)
 g++ -std=gnu++17 -O2 -DHOST -I../stubs -I$S -I. suntest.cpp $SRCS -o /tmp/suntest
 /tmp/suntest
@@ -37,9 +34,6 @@ rm -rf sdcard && /tmp/jartest && rm -rf sdcard
 # golden frames: optimizations must not change a single pixel (59 scenes; and both display pipelines agree)
 g++ -std=gnu++17 -O2 -fno-math-errno -DHOST -I../stubs -I$S -I. golden.cpp $SRCS -o /tmp/golden
 rm -rf sdcard && MANTIS_FIXED_DATE="2026-01-01 12:00" /tmp/golden && rm -rf sdcard
-# drift: a trembling hand mustn't wander, and slow deliberate turns mustn't be eaten as "bias"
-g++ -std=gnu++17 -O2 -DHOST -I../stubs -include ../stubs/Arduino.h -I$S driftbench.cpp $S/sim.cpp -o /tmp/driftbench
-/tmp/driftbench 24
 # frame-rate independence: walking, turning and the day clock are the same at 20 and 40 fps
 g++ -std=gnu++17 -O2 -fno-math-errno -DHOST -I../stubs -I$S -I. ratetest.cpp $SRCS -o /tmp/ratetest
 rm -rf sdcard && /tmp/ratetest && rm -rf sdcard

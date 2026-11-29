@@ -20,6 +20,13 @@ struct RouteCfg {
     uint8_t special[8];            // the special for each octant (0 = east, growing toward the south); 255: none
     uint8_t (*first)(uint32_t seed);                                    // the first biome
     uint8_t (*pick)(const Route& r, int i, int octant, uint8_t avoid);  // an ordinary biome for segment i (avoid: the one before)
+    // How strictly a heading must be held to count (each world can tune these):
+    //   straightMin: how straight the path through a biome must be: the distance made good over the distance
+    //                walked (1 = a ruler-straight line; 0.45 allows a fair amount of weaving)
+    //   headingSlack: how far the next biome's heading may swing from the last and still continue the streak, in
+    //                45-degree compass octants either way (1 = within 45 degrees; 2 = within 90)
+    float straightMin = 0.45f;
+    int headingSlack = 1;
 };
 
 struct Route {
@@ -54,6 +61,7 @@ struct Route {
     float into(float D) const { return (D - start[cur]) / (start[cur + 1] - start[cur]); }
     float straightness() const { return hlen > 1.f ? sqrtf(hx * hx + hy * hy) / hlen : 0.f; }
     static int octantOf(float x, float y) { return ((int)floorf(atan2f(y, x) / 0.7853982f + 0.5f) % 8 + 8) % 8; }
+    bool sameWay(int a, int b) const { int d = ((a - b) % 8 + 8) % 8; if (d > 4) d = 8 - d; return d <= cfg->headingSlack; }
     // Every frame. Returns how many biome borders were crossed (the world can then refine the next pick).
     int update(float distance, float yaw, float moved) {
         if (moved > 0.f) { hx += cosf(yaw) * moved; hy += sinf(yaw) * moved; hlen += moved; }
@@ -62,17 +70,17 @@ struct Route {
         if (streak >= 2 && cur + 1 < MAXSEG && biome[cur + 1] < cfg->ordinaryN && biome[cur] < cfg->ordinaryN) {
             float in = into(distance);
             float straight = straightness();
-            if (in > cfg->specialFrom && in < cfg->specialTo && straight > 0.45f) {
+            if (in > cfg->specialFrom && in < cfg->specialTo && straight > cfg->straightMin) {
                 int oct = octantOf(hx, hy);
                 uint8_t sp = cfg->special[oct];
-                if (sp != 255 && ((oct - streakOct + 9) % 8) <= 2 && biome[cur + 1] != sp) { biome[cur + 1] = sp; gen++; }
+                if (sp != 255 && sameWay(oct, streakOct) && biome[cur + 1] != sp) { biome[cur + 1] = sp; gen++; }
             }
         }
         int crossed = 0;
         while (cur < i) {                                     // into the next biome
             float straight = straightness();
-            int oct = straight > 0.45f ? octantOf(hx, hy) : -1;
-            if (oct >= 0 && (streakOct < 0 || ((oct - streakOct + 9) % 8) <= 2)) { streak++; streakOct = oct; }
+            int oct = straight > cfg->straightMin ? octantOf(hx, hy) : -1;
+            if (oct >= 0 && (streakOct < 0 || sameWay(oct, streakOct))) { streak++; streakOct = oct; }
             else { streak = oct >= 0 ? 1 : 0; streakOct = oct; }
             cur++;
             if (biome[cur] >= cfg->ordinaryN) { streak = 0; streakOct = -1; }

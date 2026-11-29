@@ -234,7 +234,7 @@ static uint8_t firstBiome(uint32_t seed) { return core::Route::hashf01(seed) < 0
 
 static const core::RouteCfg ROUTE = {0x5EAD17u, 60.f, 700.f, 400.f, B_ORDINARY_N, 0.35f, 0.8f,
                                      {B_RUINS, B_VOLCANO, B_JELLY, B_WRECK, B_BRINE, B_CRYSTAL, B_POLAR, B_LAIR},
-                                     firstBiome, pickNext};
+                                     firstBiome, pickNext, 0.45f, 1};   // (how strictly a heading must be held: core/route.h)
 
 void journeyInit(uint32_t seed, float distance) {
     defineBiomes();

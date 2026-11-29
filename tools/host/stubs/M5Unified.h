@@ -73,7 +73,7 @@ struct HostImu {
   m5::IMU_Base* getImuInstancePtr(int) const { return nullptr; }
 };
 struct HostPower { int last = 0; long changes = 0; void setVibration(int v) { if (v != last) changes++; last = v; } };
-struct HostSpkCfg { uint8_t task_priority = 2; uint8_t task_pinned_core = 255; size_t dma_buf_len = 256; size_t dma_buf_count = 8; };
+struct HostSpkCfg { uint32_t sample_rate = 48000; uint8_t task_priority = 2; uint8_t task_pinned_core = 255; size_t dma_buf_len = 256; size_t dma_buf_count = 8; };
 struct HostSpeaker {
   HostSpkCfg cfg; HostSpkCfg config() const { return cfg; } void config(const HostSpkCfg& c) { cfg = c; }
   bool en = false; long blocks = 0;

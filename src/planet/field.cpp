@@ -178,9 +178,10 @@ float fieldStep(float yaw, float ds, float distance, bool* bumped) {
     if (ds <= 0.f) return 0.f;
 
     // shore: the lake field is part of the panorama, so probe it along the heading
+    // (every half metre or so: a narrow finger of a lake can't slip between the probes)
     for (int k = -2; k <= 2; k++)
-        for (int j = 0; j <= 4; j++)
-            if (lakeField(yaw + k * 0.07f, distance + ds + 0.3f + (LAKE_STOP - 0.3f) * j / 4.f) > LAKE_T && biomeAt(distance + ds).snow < 0.5f) { *bumped = true; return 0.f; }
+        for (int j = 0; j <= 6; j++)
+            if (lakeField(yaw + k * 0.07f, distance + ds + 0.3f + (LAKE_STOP - 0.3f) * j / 6.f) > LAKE_T && biomeAt(distance + ds).snow < 0.5f) { *bumped = true; return 0.f; }
 
     const float hx = cosf(yaw), hy = sinf(yaw);
     float sx = hx * ds, sy = hy * ds;

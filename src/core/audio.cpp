@@ -4,12 +4,17 @@
 #include <string.h>
 #ifndef HOST
 #include <M5Unified.h>
+#include <esp_attr.h>
+#define AUDIO_HOT IRAM_ATTR        // the master bus runs per sample: instruction RAM, never waiting on the flash cache
+#else
+#define AUDIO_HOT
 #endif
 
 namespace core {
 namespace snd {
 dsp::Rng rng;
 uint32_t samples = 0;
+uint8_t lean = 0;
 #ifdef HOST
 int g_solo = -1;
 #endif
@@ -54,7 +59,7 @@ static float s_out = 1.f;          // speaker gain, ramped so muting (and switch
 static float s_bpm = 96.f;
 static float s_revDamp0 = 0.f;
 static bool s_running = false;
-static const int LATENCY = BLOCK * 2 + 2600;    // queued block + the speaker driver's (deeper) DMA buffers
+static const int LATENCY = BLOCK * 2 + 2600 + 2048;    // queued blocks + the speaker driver's DMA (16 x 256 at 24 kHz)
 
 float audioBeats() {
     int32_t heard = (int32_t)samples - LATENCY;
@@ -70,6 +75,7 @@ const Program* audioProgram() { return s_want ? s_want : s_prog; }
 
 // Start a program on the audio core: fresh voices, a fresh conductor, the echo retuned to its tempo.
 static void enter(const Program* p) {
+    bool from = s_prog != nullptr;
     s_prog = p;
     samples = 0;
     rng.s = 0x2545F491u;
@@ -78,12 +84,12 @@ static void enter(const Program* p) {
     s_rev.damp = p->reverbDamp >= 0.f ? p->reverbDamp : s_revDamp0;
     s_dly.reset(p->delaySamples);
     s_env = 0.f; s_gain = 1.f; s_kick = 0.f; s_groove = 0.f;
-    s_tail = s_head;                                    // events meant for the last world are dropped
+    if (from) s_tail = s_head;                          // events meant for the last world are dropped
     if (p->init) p->init();
     musicInit(p->bpm);
 }
 
-void audioRender(int16_t* out, int n) {
+AUDIO_HOT void audioRender(int16_t* out, int n) {
     if (n > BLOCK) n = BLOCK;
     if (s_want && s_want != s_prog) {                   // a switch: fade the old world out, then start the new
         if (s_out > 0.004f && s_prog) {
@@ -119,13 +125,37 @@ void audioRender(int16_t* out, int n) {
     samples += n;
 }
 
+static constexpr int MAX_DELAY = 14000;    // the longest echo any world asks for (the sea's dotted eighth at 84 bpm)
+
+// The engine's buffers, once, in internal RAM. Made at boot (audioSpeakerBegin) before anything else can take that
+// RAM: if they spilled to PSRAM, every reverb and echo tap would wait on the bus the drawing core keeps busy.
+static bool s_reserved = false;
+static void reserve() {
+    if (s_reserved) return;
+    s_reserved = true;
+    dsp::init();
+    s_bus = (Bus*)memFast(sizeof(Bus));
+    s_rev.begin();
+    s_revDamp0 = s_rev.damp;
+    s_dly.begin(MAX_DELAY);
+    musicReserve();
+}
+
 #ifndef HOST
+// Keeps the speaker fed. The speaker's queue holds two blocks; finding it empty means the last blocks took longer than
+// they last (a heavy patch of sound while the screen task wants the core too), so the engine steps down (snd::lean)
+// and the DMA cushion (~170 ms) covers the catch-up. It steps back up after ~4 calm seconds.
 static void audioTask(void*) {
     static int16_t bufs[3][BLOCK];
-    int k = 0;
+    int k = 0, primed = 0, calm = 0;
     const int CH = 0;
+    const int CLIMB = AUDIO_SR * 4 / BLOCK;
     for (;;) {
-        if (M5.Speaker.isPlaying(CH) < 2) {
+        int q = M5.Speaker.isPlaying(CH);
+        if (q < 2) {
+            if (primed < 8) primed++;                       // (the queue starts empty)
+            else if (q == 0) { lean = 1; calm = 0; }
+            else if (lean && ++calm > CLIMB) lean = 0;
             audioRender(bufs[k], BLOCK);
             M5.Speaker.playRaw(bufs[k], BLOCK, AUDIO_SR, false, 1, CH, false);
             k = (k + 1) % 3;
@@ -136,24 +166,26 @@ static void audioTask(void*) {
 }
 #endif
 
-// Call right after M5.begin(), before anything else allocates: the speaker driver's DMA buffers must come
-// from internal RAM. The driver runs its own task that feeds the I2S DMA. By default it shares a priority
-// with the LCD push (which keeps core 0 busy for most of each frame) and its DMA cushion is short, so it can
-// run dry: a stutter even when the frame rate is fine. Top priority and ~85 ms of DMA ride out any hiccup.
+// Call right after M5.begin(), before anything else allocates: the speaker driver's DMA buffers, the engine's buffers
+// and the sound task's stack must come from internal RAM. The driver runs its own task that feeds the I2S DMA: it
+// mixes at our rate (24 kHz: no resampling, half the work of its 48 kHz default, and the same 16 x 256 DMA buffers
+// hold ~170 ms), at top priority, on the drawing core (core 0 is the sound's and the screen's).
 void audioSpeakerBegin() {
 #ifndef HOST
     if (M5.Speaker.isEnabled()) M5.Speaker.end();
     auto sc = M5.Speaker.config();
+    sc.sample_rate = AUDIO_SR;
     sc.task_priority = 5;
+    sc.task_pinned_core = 1;
     sc.dma_buf_len = 256;
     sc.dma_buf_count = 16;
     M5.Speaker.config(sc);
     M5.Speaker.begin();
     M5.Speaker.setVolume(165);
+    reserve();
+    if (!s_running) s_running = xTaskCreatePinnedToCore(audioTask, "audio", 6144, nullptr, 4, nullptr, 0) == pdPASS;   // above the LCD push (2); silent until a world starts
 #endif
 }
-
-static constexpr int MAX_DELAY = 14000;    // the longest echo any world asks for (the sea's dotted eighth at 84 bpm)
 
 void audioStart(const Program* p) {
     if (s_begun) { s_want = p; return; }               // the audio core makes the switch between blocks
@@ -161,18 +193,12 @@ void audioStart(const Program* p) {
 #ifndef HOST
     if (!M5.Speaker.isEnabled()) audioSpeakerBegin();
 #endif
-    dsp::init();
-    s_bus = (Bus*)memFast(sizeof(Bus));
-    s_rev.begin();
-    s_revDamp0 = s_rev.damp;
-    s_dly.begin(MAX_DELAY);
+    reserve();
+#ifdef HOST
     enter(p);
-    s_want = p;
-#ifndef HOST
-    s_running = xTaskCreatePinnedToCore(audioTask, "audio", 6144, nullptr, 4, nullptr, 0) == pdPASS;   // above the LCD push (2), below the driver (5)
-#else
     s_running = true;
 #endif
+    s_want = p;                                         // (on the device the sound task enters it between blocks)
 }
 
 }

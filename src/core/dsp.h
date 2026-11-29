@@ -23,7 +23,9 @@ struct Rng {
 };
 
 // 32-bit phase accumulator oscillators
-inline uint32_t inc(float hz) { return (uint32_t)(int64_t)(hz * (4294967296.f * INV_SR)); }
+// (A float -> 64-bit int conversion is a slow software call on the ESP32; float -> 32-bit is one instruction.
+// Same values for every audible pitch, negative ones included.)
+inline uint32_t inc(float hz) { float v = hz * (4294967296.f * INV_SR); return v >= 0.f ? (uint32_t)v : (uint32_t)(int32_t)v; }
 inline float sine(uint32_t ph) {
     uint32_t i = ph >> 22;
     float f = (ph & 0x3FFFFFu) * (1.f / 4194304.f);
@@ -42,6 +44,7 @@ struct Saw {
         ph += dph;
         return v;
     }
+    inline float naive() { float v = (int32_t)(ph ^ 0x80000000u) * (1.f / 2147483648.f); ph += dph; return v; }   // no band-limiting: cheap, for when the engine is behind (filtered voices only)
 };
 
 inline float midiHz(float m) { return 440.f * powf(2.f, (m - 69.f) / 12.f); }

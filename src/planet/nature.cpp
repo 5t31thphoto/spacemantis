@@ -808,7 +808,7 @@ static void insectsBlock(Bus& b, int n, const Scene& s) {
                 p.t += 1.f / dsp::SR;
                 float u = p.t / 0.07f;
                 p.ph += (uint32_t)(p.f * (1.f + 0.2f * u) * (4294967296.f / dsp::SR));
-                v += dsp::sine(p.ph) * sinf(u * 3.14159f) * 0.18f;
+                v += dsp::sine(p.ph) * dsp::sine((uint32_t)(fminf(u, 1.f) * 2147483648.f)) * 0.18f;   // (the table, not a sinf per sample)
             }
             v *= s_frogLevel * 0.2f;
             b.dry[i] += v;

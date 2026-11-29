@@ -51,11 +51,6 @@ static TBin s_tab[TBINS];
 static float s_tempC = -100.f, s_tempLearnC = -100.f, s_tempT = 0.f;
 static float s_fwdSign = 1.f, s_fwdLearn = 0.f;
 static float s_pitchDeg = 0.f, s_flickDps = 0.f;
-// that got past the gyro bias learners. It's applied only while the gyro is integrating (moving), at
-static float s_userRate = 0.f;      // deg/s added to the heading while integrating
-static float s_activeT = 0.f;       // integrating seconds since the last alignment
-static float s_dragSum = 0.f;       // radians slid during the current drag
-static float s_testDrift = 0.f;     // tests: extra drift that the learners can't see
 static float forwardSpeed = 0.f;
 static bool s_trying = false;
 
@@ -65,11 +60,10 @@ static void loadBias() {
     if (p.begin("mantisplanet", true)) {
         s_bias = v3(p.getFloat("gbx", 0.f), p.getFloat("gby", 0.f), p.getFloat("gbz", 0.f));
         s_fwdSign = p.getFloat("fwd", 1.f) < 0.f ? -1.f : 1.f;
-        s_userRate = p.getFloat("udrift", 0.f);
-        if (!(fabsf(s_userRate) <= 1.5f)) s_userRate = 0.f;
         if (p.getBytesLength("btab") == sizeof s_tab) p.getBytes("btab", s_tab, sizeof s_tab);
         p.end();
     }
+    if (p.begin("mantisplanet", false)) { p.remove("udrift"); p.end(); }   // (the old drag-learned drift: gone)
 #endif
 }
 static void saveFwd() {
@@ -89,31 +83,6 @@ void setYaw(float yaw) { s_yaw = yaw; s_rate = s_rateSm = 0.f; }
 float controlsYawRate() { return s_rateSm * DEG2RAD; }
 float controlsPitchDeg() { return s_pitchDeg; }
 
-static void saveUserRate() {
-#ifndef HOST
-    Preferences p;
-    if (p.begin("mantisplanet", false)) { p.putFloat("udrift", s_userRate); p.end(); }
-#endif
-}
-void controlsAlign(float dyaw) { s_yaw += dyaw; s_dragSum += dyaw; }
-void controlsAlignDone() {
-    float d = s_dragSum;
-    s_dragSum = 0.f;
-    if (fabsf(d) < 0.002f) return;
-    // only a plausible drift over a meaningful stretch teaches the tracker; anything else just moved the view
-    if (s_activeT >= 30.f) {
-        float implied = d * 57.29578f / s_activeT;                  // deg/s that went uncorrected
-        if (fabsf(implied) <= 1.f) {
-            s_userRate = fmaxf(-1.5f, fminf(1.5f, s_userRate + 0.6f * implied));
-            saveUserRate();
-        }
-    }
-    s_activeT = 0.f;
-}
-float controlsDriftRate() { return s_userRate; }
-float controlsDragSum() { return s_dragSum; }
-void controlsTestDrift(float degPerSec) { s_testDrift = degPerSec; }
-void controlsResetDriftLearning() { s_userRate = 0.f; s_activeT = 0.f; s_dragSum = 0.f; }
 float controlsFlickDps() { return s_flickDps; }
 
 void initControls() {
@@ -178,22 +147,9 @@ static void windowAdd(V3 w, V3 a, float an, float dt) {
             return;
         }
     }
-    if (W.t >= 2.f) {
-        // and the leftover vertical rate is small, that leftover is bias: fold it out along the vertical.
-        // How small: up to 1 deg/s while the bias is uncertain, tightening to 0.3 deg/s once it's well known,
-        // so a slow deliberate turn can't be taken for bias.
-        float vstd = W.n > 1 ? sqrtf(W.vm2 / (W.n - 1)) : 1e9f;
-        // the gate allows for the window's own noise (tremor averaged over n samples): a trembling hand's leftover
-        // bias gets through, a smooth slow turn (tiny noise) still doesn't
-        float gate = fminf(1.f, fmaxf(0.3f, 3.f * s_biasUnc)) + 3.f * vstd / sqrtf((float)W.n);
-        if (fabsf(W.an - 1.f) < 0.12f && vstd < 4.f && maxStd(W.am2, W.n) < 0.05f && fabsf(W.vm) < gate) {
-            float k = W.vm * 0.7f;
-            s_bias = v3(s_bias.x + s_up.x * k, s_bias.y + s_up.y * k, s_bias.z + s_up.z * k);
-            tableLearn(s_bias);
-            s_biasUnc = fmaxf(0.1f, s_biasUnc * 0.75f);
-        }
-        memset(&W, 0, sizeof W);
-    }
+    if (W.t >= 2.f) memset(&W, 0, sizeof W);                        // (held in a hand: not still enough to learn from)
+    // (No guessing bias from a hand that's "probably" still: a slow, steady turn looks exactly like bias, and taking
+    // it for bias is what made the view creep. Only a truly still unit teaches the bias.)
     s_biasUnc = fminf(1.f, s_biasUnc + dt * 0.0005f);              // confidence fades slowly (~0.03 deg/s a minute)
 }
 
@@ -224,13 +180,10 @@ static void imuSample(V3 a, V3 w, float dt) {
     // Yaw is rotation about true vertical: pitch and roll can't leak into it, however it's held.
     float rate = dot(wc, s_up) * YAW_SIGN;                         // deg/s
     windowAdd(w, a, an, dt);
-    // soft zero-rate band: residual creep below ~0.3 deg/s is ignored, deliberate turns pass 1:1
-    float ar = fabsf(rate);
-    float active = fminf(1.f, fmaxf(0.f, (ar - 0.15f) / 0.35f));
-    rate *= active;
+    // A window into the world: every bit of turn the gyro measures turns the view, 1:1. (No dead band: one would
+    // throw away slow turns and leave the view behind where you're facing.)
     s_rate = rate;
-    s_yaw += (rate + (s_userRate + s_testDrift) * active) * DEG2RAD * dt;   // the hand-measured drift, while integrating
-    s_activeT += active * dt;
+    s_yaw += rate * DEG2RAD * dt;
     s_rateSm += (rate - s_rateSm) * perDt(0.35f, dt);
     s_aLP = norm(v3(s_aLP.x + (an1.x - s_aLP.x) * perDt(0.35f, dt), s_aLP.y + (an1.y - s_aLP.y) * perDt(0.35f, dt), s_aLP.z + (an1.z - s_aLP.z) * perDt(0.35f, dt)));
 }

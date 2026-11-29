@@ -152,8 +152,9 @@ static void block(Bus& b, int n) {
       float env = (s.t < s.att ? s.t / s.att : 1.f) * (1.f - u) * (1.f - u);
       float hz = s.f0 + (s.f1 - s.f0) * u;
       float v;
-      if (s.kind == SH_NOISE) { s.f.set(hz, 1.4f); v = s.f.bp(rng.bi()) * 2.f; }
-      else if (s.kind == SH_SPARK) { v = ((rng.next() & 63) == 0 ? rng.bi() : 0.f) * 3.f; s.f.set(hz, 6.f); v = s.f.bp(v) * 3.f; }
+      // (the sweep retunes its filter every 8 samples: a tanf per sample per shot was a spike the speaker could hear)
+      if (s.kind == SH_NOISE) { if ((i & 7) == 0) s.f.set(hz, 1.4f); v = s.f.bp(rng.bi()) * 2.f; }
+      else if (s.kind == SH_SPARK) { v = ((rng.next() & 63) == 0 ? rng.bi() : 0.f) * 3.f; if ((i & 7) == 0) s.f.set(hz, 6.f); v = s.f.bp(v) * 3.f; }
       else { s.ph += dsp::inc(hz); v = dsp::sine(s.ph); if (s.kind == SH_CHIRP) v = v > 0.f ? 0.7f : -0.7f; }
       v *= env * s.amp * soloGain(TAG_S_SFX);
       b.dry[i] += v;

@@ -47,8 +47,6 @@ static int touchX0 = 0, touchY0 = 0;
 static bool longFired = false;
 static uint32_t muteIconAt = 0;
 static bool tapPending = false;
-static bool aligning = false;
-static int alignLastX = 0;
 static int tapX = 0, tapY = 0;
 static uint8_t prevFishState = 0;
 static uint32_t landedAt = 0;
@@ -68,19 +66,9 @@ static void saveMute(bool m) { core::settingMuteSave(m); }      // one sound swi
 static void serviceTouch() {
     auto td = M5.Touch.getDetail();
     uint32_t now = millis();
-    if (td.wasPressed()) { touchDown = now; touchX0 = td.x; touchY0 = td.y; longFired = false; aligning = false; }
-    if (td.isPressed() && aligning) {
-        int dx = td.x - alignLastX;
-        alignLastX = td.x;
-        if (dx) mp::controlsAlign(-(dx * 0.5f) * mp::renderFov() / 160.f);
-    }
-    else if (td.isPressed() && touchDown) {
-        bool canAlign = touchY0 < 240 && !mp::wallActive() && !mp::jarActive() && mp::fishingView().state != mp::FS_FIGHT && !longFired;
-        if (canAlign && abs(td.x - touchX0) > 12 && abs(td.x - touchX0) > abs(td.y - touchY0)) {   // a sideways drag: aligning the world
-            aligning = true; alignLastX = td.x; touchDown = 0;
-            mp::controlsAlign(-((td.x - touchX0) * 0.5f) * mp::renderFov() / 160.f);
-        }
-        else if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;          // a drag, not a hold
+    if (td.wasPressed()) { touchDown = now; touchX0 = td.x; touchY0 = td.y; longFired = false; }
+    if (td.isPressed() && touchDown) {
+        if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;               // a drag, not a hold
         else if (!longFired && now - touchDown > 650) {
             longFired = true;
             if (duoHold(touchX0, touchY0)) { touchDown = 0; return; }   // held on the other pilot's card: an offer, not mute
@@ -92,7 +80,6 @@ static void serviceTouch() {
         }
     }
     if (td.wasReleased()) {
-        if (aligning) { aligning = false; mp::controlsAlignDone(); hx::fishTick(0.3f); }   // the correction teaches the drift tracker
         if (touchDown && !longFired && now - touchDown < 350 && touchY0 < 240) { tapPending = true; tapX = touchX0; tapY = touchY0; }   // a short tap on the screen
         touchDown = 0;
     }
@@ -231,7 +218,6 @@ static void frame() {
     lastAwe = sc.awe;
     hx::update(dt);
 
-    mp::renderSetAlign(aligning, mp::controlsDragSum());
     if (mp::jarActive()) mp::jarUpdate(dt);                 // the jar covers the screen: the world isn't redrawn behind it
     else mp::renderFrame(currentYaw, totalDistance, walkSpeed, t);
     if (muteIconAt) {                                       // the icon shows for a moment, then fades
@@ -251,7 +237,7 @@ static void frame() {
 static void resetState() {
     totalDistance = 0.f; currentYaw = 0.f; currentSpeed = 0.f; wasBumped = false; introBell = false;
     stepPhase = 0.65f; lastBeat = -1; touchDown = 0; touchX0 = touchY0 = 0; longFired = false; muteIconAt = 0;
-    tapPending = false; aligning = false; alignLastX = 0; tapX = tapY = 0; prevFishState = 0; landedAt = 0;
+    tapPending = false; tapX = tapY = 0; prevFishState = 0; landedAt = 0;
     trophySaved = false; showFps = false; fpsAvg = 30.f; s_prevInit = false;
 }
 

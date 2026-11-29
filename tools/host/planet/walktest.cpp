@@ -138,15 +138,17 @@ int main(int argc, char** argv) {
     float drift = (currentYaw - yb) / D2R;
     printf("  (drift over a minute with a 1.2 deg/s biased gyro: %.2f deg)\n", drift);
     check(fabsf(drift) < 1.f, "biased gyro, unit still: the view holds");
-    // held in a trembling hand (noise + 0.3 deg/s residual bias): the view doesn't wander
+    // held in a trembling hand (the tremor alone, the bias as learned): the view doesn't wander. (A bias that has
+    // shifted since it was learned is NOT guessed away while the unit's in a hand: that guessing is what made the
+    // view creep. The window shows what the gyro measures.)
     float yh = currentYaw;
     for (int f = 0; f < 30 * 60; f++) {
       float n1 = ((rand() % 2001) - 1000) / 1000.f, n2 = ((rand() % 2001) - 1000) / 1000.f, n3 = ((rand() % 2001) - 1000) / 1000.f;
-      frameImu(0.01f * n1, 0.12f + 0.01f * n2, 0.99f, 0.3f + 2.5f * n1, -0.4f + 2.5f * n2, 1.5f + 2.5f * n3);
+      frameImu(0.01f * n1, 0.12f + 0.01f * n2, 0.99f, 0.3f + 2.5f * n1, -0.4f + 2.5f * n2, 1.2f + 2.5f * n3);
     }
     float wander = (currentYaw - yh) / D2R;
     printf("  (wander over a minute in a trembling hand: %.2f deg)\n", wander);
-    check(fabsf(wander) < 6.f, "trembling hand: the view doesn't wander off");
+    check(fabsf(wander) < 3.f, "trembling hand: the view doesn't wander off");
     // a slow, deliberate pan by hand (3 deg/s for 30 s) is a turn, not bias
     initControls(); frameImu(0.f, 0.f, 1.f, 0.f, 0.f, 0.f);
     float ys = currentYaw;
@@ -242,7 +244,8 @@ int main(int argc, char** argv) {
       if (d < worst) worst = d;
       if (d < -0.02f) inside++;
     }
-    for (float z = 0.3f; z < 2.f; z += 0.4f) if (moved > 0.f && lakeField(currentYaw, totalDistance + z) > LAKE_T) { wet++; break; }
+    for (float z = 0.3f; z < 2.f; z += 0.4f)            // (a frozen lake can be walked on: the game lets you, so the test does)
+      if (moved > 0.f && biomeAt(totalDistance).snow < 0.5f && lakeField(currentYaw, totalDistance + z) > LAKE_T) { wet++; break; }
   }
   check(inside == 0, "soak: never inside a trunk / rock / cliff");
   check(wet == 0, "soak: never steps into a lake");

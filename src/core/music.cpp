@@ -79,6 +79,8 @@ static int s_bellI = 0;
 
 static dsp::Saw s_choir[3];
 static dsp::SVF s_f1, s_f2;
+static float s_twin = 1.f;                             // the thinned voices' share (snd::lean)
+static inline float saw(dsp::Saw& o, bool naive) { return naive ? o.naive() : o.tick(); }
 static uint32_t s_vib = 0;
 
 static float s_dlySamples = SAMPLES_PER_16 * 3.f;
@@ -249,6 +251,8 @@ static void conduct(const MusicCue& s, float dt) {
     s_lastNight = night ? 1.f : 0.f;
 }
 
+void musicReserve() { for (KS& k : s_ks) if (!k.buf) k.buf = (float*)core::memFast(512 * sizeof(float)); }
+
 void musicInit(float bpm) {
     // everything back to where a fresh conductor starts (the same state the statics begin in)
     SAMPLES_PER_16 = AUDIO_SR * 60.f / bpm / 4.f;
@@ -265,7 +269,7 @@ void musicInit(float bpm) {
     s_kickEnv = s_clickEnv = 0.f; s_kickPh = 0; s_kickHz = 110.f;
     s_bassO = dsp::Saw(); s_bassF = dsp::SVF(); s_bassEnv = 0.f; s_bassCut = 300.f;
     s_ksI = 0; s_pentaI = 3; s_bellI = 0;
-    s_f1 = dsp::SVF(); s_f2 = dsp::SVF(); s_vib = 0;
+    s_f1 = dsp::SVF(); s_f2 = dsp::SVF(); s_vib = 0; s_twin = 1.f;
     s_tide = TIDE_REST; s_tideT = 0.f; s_tideLen = 40.f; s_stage = V_DUB; s_forced = 0;
     for (int v = 0; v < 4; v++) {
         s_pad[v].a = dsp::Saw(); s_pad[v].b = dsp::Saw();
@@ -296,7 +300,12 @@ void musicBlock(Bus& b, int n, const MusicCue& s) {
     s_padF.set((550.f + 1100.f * bright + 600.f * s_awe) * moodBright * (1.f - s.padMuffle), 0.85f);
     float rootHz = dsp::midiHz(62);                      // the drone stays home on D
     float drHz[3] = {rootHz, rootHz * 1.4983f, rootHz * 2.f};
+    uint32_t drInc[3] = {dsp::inc(drHz[0]), dsp::inc(drHz[1]), dsp::inc(drHz[2])};
+    const float thinT = lean >= 1 ? 0.f : 1.f;          // behind: the pad's detuned twin and the choir's second formant rest,
+    const bool nv = lean >= 1;                          // and every saw goes without band-limiting (they're all filtered)
     for (int k = 0; k < 3; k++) s_drAm[k] += dsp::inc(0.05f + k * 0.031f) * n;
+    float drAm[3];
+    for (int k = 0; k < 3; k++) drAm[k] = 0.6f + 0.4f * dsp::sine(s_drAm[k]);   // (the drone's slow swell moves per block)
     s_bassF.set(s_bassCut, 1.4f);
     s_bassCut = fmaxf(260.f, s_bassCut * powf(0.5f, dt / 0.05f));
     float chHz[3];
@@ -312,12 +321,13 @@ void musicBlock(Bus& b, int n, const MusicCue& s) {
             s_next16 += (int64_t)(SAMPLES_PER_16 * swing);
         }
         float dry = 0.f, rev = 0.f, dly = 0.f;
+        if (s_twin != thinT) { s_twin += thinT > s_twin ? 0.0008f : -0.0008f; if (fabsf(s_twin - thinT) < 0.0008f) s_twin = thinT; }   // ~50 ms
         // drone
         if (g_drone > 0.002f) {
             float d = 0.f;
             for (int k = 0; k < 3; k++) {
-                s_dr[k] += dsp::inc(drHz[k]);
-                d += dsp::sine(s_dr[k]) * (0.6f + 0.4f * dsp::sine(s_drAm[k])) * (k == 2 ? 0.5f : 1.f);
+                s_dr[k] += drInc[k];
+                d += dsp::sine(s_dr[k]) * drAm[k] * (k == 2 ? 0.5f : 1.f);
             }
             d *= g_drone * 0.05f * soloGain(TAG_M_DRONE);
             dry += d * 0.6f; rev += d * 0.7f;
@@ -325,14 +335,20 @@ void musicBlock(Bus& b, int n, const MusicCue& s) {
         // pad
         if (g_pad > 0.002f) {
             float p = 0.f;
-            for (int v = 0; v < 4; v++) p += s_pad[v].a.tick() + s_pad[v].b.tick();
+            if (s_twin >= 1.f) for (int v = 0; v < 4; v++) p += saw(s_pad[v].a, nv) + saw(s_pad[v].b, nv);
+            else {
+                float a = 0.f, tw = 0.f;
+                for (int v = 0; v < 4; v++) a += saw(s_pad[v].a, nv);
+                if (s_twin > 0.f) for (int v = 0; v < 4; v++) tw += saw(s_pad[v].b, nv);
+                p = a * (1.f + 0.41f * (1.f - s_twin)) + tw * s_twin;   // one saw alone at the pair's loudness
+            }
             p = s_padF.lp(p) * g_pad * 0.028f * padBreath * soloGain(TAG_M_PAD);
             dry += p * 0.5f; rev += p * 0.75f; dly += p * 0.08f;
         }
         // dub stab
         if (s_stab.env > 0.0005f) {
             float x = 0.f;
-            for (int k = 0; k < 4; k++) x += s_stab.o[k].tick();
+            for (int k = 0; k < 4; k++) x += saw(s_stab.o[k], nv);
             x = s_stab.f.bp(x) * s_stab.env * 0.11f * soloGain(TAG_M_STAB);
             s_stab.env *= 0.99955f;
             dry += x * 0.3f; dly += x * 0.95f; rev += x * 0.3f;
@@ -357,7 +373,7 @@ void musicBlock(Bus& b, int n, const MusicCue& s) {
         }
         // bass
         if (s_bassEnv > 0.001f) {
-            float x = dsp::softclip(s_bassF.lp(s_bassO.tick()) * 2.2f) * s_bassEnv * 0.07f * soloGain(TAG_M_BASS);
+            float x = dsp::softclip(s_bassF.lp(saw(s_bassO, nv)) * 2.2f) * s_bassEnv * 0.07f * soloGain(TAG_M_BASS);
             s_bassEnv *= 0.9996f;
             dry += x * 0.85f; dly += x * 0.05f;
         }
@@ -386,8 +402,9 @@ void musicBlock(Bus& b, int n, const MusicCue& s) {
             s_vib += dsp::inc(5.1f);
             float vib = 1.f + 0.004f * dsp::sine(s_vib);
             float c = 0.f;
-            for (int k = 0; k < 3; k++) { s_choir[k].dph = dsp::inc(chHz[k] * vib); c += s_choir[k].tick(); }
-            c = (s_f1.bp(c) + 0.7f * s_f2.bp(c)) * g_choir * s.choirLevel * soloGain(TAG_M_CHOIR);
+            for (int k = 0; k < 3; k++) { s_choir[k].dph = dsp::inc(chHz[k] * vib); c += saw(s_choir[k], nv); }
+            c = (s_twin >= 1.f ? s_f1.bp(c) + 0.7f * s_f2.bp(c) : s_f1.bp(c) * (1.f + 0.22f * (1.f - s_twin)) + (s_twin > 0.f ? 0.7f * s_twin * s_f2.bp(c) : 0.f))
+                * g_choir * s.choirLevel * soloGain(TAG_M_CHOIR);
             dry += c * 0.3f; rev += c * 0.9f;
         }
         b.dry[i] += dry;

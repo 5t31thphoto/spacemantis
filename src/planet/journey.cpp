@@ -164,9 +164,12 @@ static uint8_t firstBiome(uint32_t seed) { return core::Route::hashf01(seed) < 0
 
 // east toward the sunrise: the garden; southeast the karst; south the rainforest; southwest the canyon;
 // west into the sunset: the coast; northwest the redwoods; north the tundra; northeast the grove
+// How strictly you must hold a heading for the special biome (see core/route.h): tune these two.
+static constexpr float HOLD_STRAIGHT = 0.45f;   // the path's straightness through each biome (1 = ruler-straight)
+static constexpr int HOLD_SLACK = 1;            // octants (45 degrees) the heading may swing between biomes
 static const core::RouteCfg ROUTE = {0x10A2E7u, 50.f, 900.f, 600.f, B_ORDINARY_N, 0.35f, 0.85f,
                                      {B_JAPAN, B_KARST, B_RAINFOREST, B_CANYON, B_COAST, B_REDWOODS, B_TUNDRA, B_GROVE},
-                                     firstBiome, pickOrdinary};
+                                     firstBiome, pickOrdinary, HOLD_STRAIGHT, HOLD_SLACK};
 
 void journeyInit(uint32_t seed, float distance) {
     defineBiomes();

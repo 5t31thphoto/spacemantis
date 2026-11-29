@@ -26,6 +26,7 @@ struct MusicCue {
     float choirLevel;   // the choir's level at full awe
 };
 
+void musicReserve();                               // its buffers, in internal RAM (once, at boot)
 void musicInit(float bpm);                         // a fresh conductor (a new world)
 void musicBlock(Bus& b, int n, const MusicCue& c);
 // moments: a world's moment handler strikes bells and lifts the awe

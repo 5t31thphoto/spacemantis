@@ -5,6 +5,8 @@ class Preferences {
  public:
   bool begin(const char *ns, bool ro);
   void end() {}
+  bool isKey(const char *) { return false; }
+  bool remove(const char *) { return true; }
   size_t putBytes(const char *k, const void *v, size_t n);
   size_t getBytesLength(const char *k);
   size_t getBytes(const char *k, void *v, size_t n);

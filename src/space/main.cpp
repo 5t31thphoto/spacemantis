@@ -128,7 +128,7 @@ static void noteBanner(const char *s, uint16_t ms = 2600) {
 static void serviceBanner() {
   if (bannerUntil > millis() || !queuedN) return;
   setBanner(queued[0], queuedMs[0]);
-  for (int i = 1; i < queuedN; i++) { memcpy(queued[i - 1], queued[i], sizeof(queued[0])); queuedMs[i - 1] = queuedMs[i]; }
+  for (int i = 1; i < queuedN && i < 3; i++) { memcpy(queued[i - 1], queued[i], sizeof(queued[0])); queuedMs[i - 1] = queuedMs[i]; }   // (i < 3: the compiler can't see queuedN never passes 3)
   queuedN--;
 }
 

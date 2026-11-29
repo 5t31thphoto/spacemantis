@@ -17,6 +17,10 @@ struct Bus { float dry[BLOCK], rev[BLOCK], dly[BLOCK]; };
 
 extern dsp::Rng rng;
 extern uint32_t samples;            // samples rendered since the current program started
+// The engine steps down to keep the speaker fed when the CPU is short (0: everything). The sound task sets it when it
+// finds the speaker's queue empty and clears it after a few calm seconds; every change fades. 1: the music's thinned
+// voices rest and its saws go without band-limiting (core/music.cpp). A world's program may read it to thin its own.
+extern uint8_t lean;
 
 // Game -> audio events (lock-free, posted from the main loop, run on the audio core). Each program reads its own.
 struct Ev { uint8_t type, a; float x, y, z; };
