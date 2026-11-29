@@ -25,8 +25,8 @@ struct RouteCfg {
     //                walked (1 = a ruler-straight line; 0.45 allows a fair amount of weaving)
     //   headingSlack: how far the next biome's heading may swing from the last and still continue the streak, in
     //                45-degree compass octants either way (1 = within 45 degrees; 2 = within 90)
-    float straightMin = 0.45f;
-    int headingSlack = 1;
+    float straightMin;
+    int headingSlack;
 };
 
 struct Route {
