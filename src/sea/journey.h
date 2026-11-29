@@ -78,5 +78,7 @@ const BiomeParams& biomeDef(uint8_t b);
 // An ocean world's recipe (core/recipe.h): the home sea's biomes, recoloured and leaned. nullptr: the home sea.
 void journeyRecipe(const core::Recipe* r);
 
-void journeyRam();   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
+void journeyRam();
+int journeyExport(int& cur, uint8_t* biome, int n);                   // the ocean duo: the route window around you
+void journeyMirror(int cur, int base, const uint8_t* biome, int n);   // ...and taking on the other pilot's   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
 }

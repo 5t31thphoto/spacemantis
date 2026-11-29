@@ -88,5 +88,7 @@ void journeyColoursChanged();
 void journeyEarth();
 void journeyClimate(const float* bias9, const core::Climate& c);
 
-void journeyRam();   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
+void journeyRam();
+int journeyExport(int& cur, uint8_t* biome, int n);                   // the surface duo: the route window around you
+void journeyMirror(int cur, int base, const uint8_t* biome, int n);   // ...and taking on the other pilot's   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
 }

@@ -29,8 +29,20 @@ void renderColoursReset();
 void renderSetCritterScale(float k);   // an alien world's fauna: bigger or smaller
 bool renderCritterAt(int i, int& px, int& py, int& tall);   // critter i on the panel (feet), false if out of view          // back to Earth's colours (before a world's recipe is applied)
 float renderSkyKeyTime(int i);       // long-press B: a warm hand-light for dark nights and storms
-bool renderFlashlight();                 // a tiny frame-rate readout in the corner
+bool renderFlashlight();
+// The flashlight, cast into the world (see render.cpp): on the overlay, after the frame; the light at a frame column for
+// something z metres ahead standing h metres up (the other pilot's card uses it too), and a colour lit by it.
+bool renderTorchOn();
+void renderTorch(uint16_t* o, int& x0, int& y0, int& x1, int& y1);
+float renderTorchAt(float fx, float z, float h);
+uint16_t renderTorchColor(int r, int g, int b, float I);         // my flashlight's light at a frame pixel (0 off .. ~1.3 the middle of its pool)                 // a tiny frame-rate readout in the corner
 
 
-void renderRam();   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
+void renderRam();
+// the surface duo: the other pilot, in the field plane relative to you; after the frame, where they fell on it
+struct PartnerShot { int x0, y0, w, h, feetX, feetY; float tall; const uint8_t* mask; int stride; };
+void renderSetPartner(bool on, float x, float y);
+bool renderPartnerShot(PartnerShot& s);
+void renderCardTint(float rgb[3]);
+void renderCompass(float yaw, bool friendOn, float friendBearing, float friendDist, float pulse);   // this world's big buffers onto the heap (before anything else; see core::worldAlloc)
 }

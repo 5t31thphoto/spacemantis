@@ -8,7 +8,7 @@
 namespace mp {
 
 static inline float clampf(float v, float a, float b) { return v < a ? a : (v > b ? b : v); }
-static inline FCol C(float r, float g, float b) { return FCol{r, g, b}; }
+static constexpr FCol C(float r, float g, float b) { return FCol{r, g, b}; }   // (constexpr: the FAM table stays in flash)
 static inline FCol mixc(FCol a, FCol b, float t) { return FCol{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
 static inline FCol scalec(FCol a, float k) { return FCol{a.r * k, a.g * k, a.b * k}; }
 static inline uint32_t hsh(uint32_t x) { x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16; return x; }

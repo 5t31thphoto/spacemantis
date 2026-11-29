@@ -143,7 +143,15 @@ static void spawnClear(FieldObj& o, float ang, float r, float D) {
     }
 }
 
+// Where you are on the world (the surface duo): the field is always drawn around you, so this is just every step added up.
+static float s_wx = 0.f, s_wy = 0.f;
+void fieldWorldPos(float& x, float& y) { x = s_wx; y = s_wy; }
+void fieldSetWorldPos(float x, float y) { s_wx = x; s_wy = y; }
+FieldObj* fieldObjectsRW() { return s_obj; }
+FieldCritter* fieldCrittersRW() { return s_cr; }
+
 void fieldInit(float yaw, float distance) {
+    s_wx = s_wy = 0.f;
     s_rng = hash32(worldSeed() ^ 0xF1E1Du);
     for (int i = 0; i < FIELD_N; i++) { s_obj[i].type = OBJ_NONE; s_obj[i].solid = false; }   // a clean slate (no ghosts to collide with)
     for (int i = 0; i < FIELD_N; i++) {
@@ -208,6 +216,7 @@ float fieldStep(float yaw, float ds, float distance, bool* bumped) {
 
     float moved = sqrtf(sx * sx + sy * sy);
     if (moved <= 0.f) return 0.f;
+    s_wx += sx; s_wy += sy;
     for (int i = 0; i < FIELD_N; i++) { s_obj[i].x -= sx; s_obj[i].y -= sy; }
     for (int i = 0; i < CRIT_N; i++) if (s_cr[i].on) { s_cr[i].x -= sx; s_cr[i].y -= sy; s_cr[i].tx -= sx; s_cr[i].ty -= sy; }
     bugsShift(sx, sy);

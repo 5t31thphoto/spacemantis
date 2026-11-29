@@ -20,7 +20,7 @@ static const int ROCK_STD[4][3]  = {{64, 52, 100}, {116, 92, 124}, {190, 128, 11
 
 static void defineBiomes() {
     if (DEF) return;
-    DEF = (BiomeParams*)core::memFast(sizeof(BiomeParams) * B_ALL_N);
+    core::worldArray(DEF, B_ALL_N, true);   // (the world's: rebuilt every visit)
     if (!DEF) return;
     for (int i = 0; i < B_ALL_N; i++) {
         BiomeParams& b = DEF[i];
@@ -175,6 +175,20 @@ void journeyInit(uint32_t seed, float distance) {
 }
 
 void journeyUpdate(float distance, float yaw, float moved) { s_route.update(distance, yaw, moved); }
+// the surface duo: the leader's route around where it is (the biomes it has dreamt), and the follower taking it on
+int journeyExport(int& cur, uint8_t* biome, int n) {
+    int base = s_route.cur - 4 < 0 ? 0 : s_route.cur - 4;
+    if (base + n > core::Route::MAXSEG) n = core::Route::MAXSEG - base;
+    for (int i = 0; i < n; i++) biome[i] = s_route.biome[base + i];
+    cur = s_route.cur;
+    return base;
+}
+void journeyMirror(int cur, int base, const uint8_t* biome, int n) {
+    bool changed = cur != s_route.cur;
+    for (int i = 0; i < n && base + i < core::Route::MAXSEG; i++) if (s_route.biome[base + i] != biome[i]) { s_route.biome[base + i] = biome[i]; changed = true; }
+    if (cur >= 0 && cur < core::Route::MAXSEG) s_route.cur = cur;
+    if (changed) { s_route.gen++; memoReset(); }
+}
 
 static core::BiomeBlend<BiomeParams> s_blend;   // near a border, two biomes blended (core/route.h)
 float* journeyRampSlot(int biome, const char* ramp, int shade) {
@@ -211,7 +225,7 @@ static BiomeParams* s_earth = nullptr;            // Earth's biomes as built (PS
 void journeyEarth() {
     if (!DEF) defineBiomes();
     if (!DEF) return;
-    if (!s_earth) { s_earth = (BiomeParams*)core::memSlow(sizeof(BiomeParams) * B_ALL_N); if (s_earth) memcpy(s_earth, DEF, sizeof(BiomeParams) * B_ALL_N); }
+    if (!s_earth) { core::worldArray(s_earth, B_ALL_N, false); if (s_earth) memcpy(s_earth, DEF, sizeof(BiomeParams) * B_ALL_N); }
     else memcpy(DEF, s_earth, sizeof(BiomeParams) * B_ALL_N);
     for (float& b : s_bias) b = 1.f;
     memoReset();

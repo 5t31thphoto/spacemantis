@@ -1,6 +1,7 @@
 #include "logbook.h"
 #include "noise.h"
 #include <string.h>
+#include <stddef.h>
 #include <stdio.h>
 #ifndef HOST
 #include <Preferences.h>
@@ -18,9 +19,11 @@ void logbookLoad() {
 #ifndef HOST
     Preferences p;
     if (p.begin("mantis", true)) {
-        if (p.getBytesLength("log") == sizeof(Logbook)) {
+        size_t n = p.getBytesLength("log");
+        if (n >= offsetof(Logbook, creditN) && n <= sizeof(Logbook)) {   // (an older, shorter logbook: the rest stays empty)
             Logbook tmp;
-            p.getBytes("log", &tmp, sizeof tmp);
+            memset(&tmp, 0, sizeof tmp);
+            p.getBytes("log", &tmp, n);
             if (tmp.magic == MAGIC) s_log = tmp;
         }
         p.end();
@@ -33,6 +36,27 @@ void logbookSave() {
     Preferences p;
     if (p.begin("mantis", false)) { p.putBytes("log", &s_log, sizeof s_log); p.end(); }
 #endif
+}
+
+static uint32_t speciesId(uint32_t worldSeed, uint32_t speciesKey) { return hash32(worldSeed ^ (speciesKey * 0x9E3779B1u)); }
+const Credit* logCreditFor(uint32_t worldSeed, uint32_t speciesKey) {
+    uint32_t key = speciesId(worldSeed, speciesKey);
+    for (int i = 0; i < s_log.creditN; i++) if (s_log.credit[i].key == key) return &s_log.credit[i];
+    return nullptr;
+}
+void logCredit(uint32_t worldSeed, uint32_t speciesKey, const char* name, const char* found, const char* confirmed) {
+    uint32_t key = speciesId(worldSeed, speciesKey);
+    int at = -1;
+    for (int i = 0; i < s_log.creditN; i++) if (s_log.credit[i].key == key) { at = i; break; }
+    Credit c{};
+    if (at >= 0) c = s_log.credit[at];
+    else { c.key = key; at = s_log.creditN < 12 ? s_log.creditN++ : 11; }
+    if (name && name[0]) snprintf(c.name, sizeof c.name, "%s", name);
+    if (found && found[0] && !c.found[0]) snprintf(c.found, sizeof c.found, "%s", found);   // the first finder stays the finder
+    if (confirmed && confirmed[0]) snprintf(c.confirmed, sizeof c.confirmed, "%s", confirmed);
+    memmove(&s_log.credit[1], &s_log.credit[0], sizeof(Credit) * at);   // to the top
+    s_log.credit[0] = c;
+    logbookSave();
 }
 
 WorldEntry* logFindWorld(uint32_t seed) {
@@ -65,7 +89,7 @@ bool logWorld(const char* name, const char* type, uint32_t seed, uint8_t kind, u
 }
 
 uint32_t logSpecies(uint32_t worldSeed, uint32_t speciesKey, uint16_t baseValue, bool* fresh) {
-    uint32_t key = hash32(worldSeed ^ (speciesKey * 0x9E3779B1u));
+    uint32_t key = speciesId(worldSeed, speciesKey);
     bool isNew = true;
     for (int i = 0; i < s_log.speciesN; i++) if (s_log.species[i] == key) { isNew = false; break; }
     uint32_t pay = isNew ? baseValue : baseValue / 5;

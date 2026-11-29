@@ -93,7 +93,7 @@ template <class P> struct BiomeBlend {
     Memo* memo = nullptr;          // internal RAM
     int next = 0;
     void reset() {
-        if (!memo) memo = (Memo*)memFast(sizeof(Memo) * N);
+        if (!memo) worldArray(memo, N, true);   // (the world's)
         if (memo) for (int i = 0; i < N; i++) memo[i].q = -1;
     }
     const P& of(const P* def, uint8_t ba, uint8_t bb, float t) {

@@ -63,6 +63,10 @@ void fieldTick(float x, float y, float z, float yaw, float D, float t, float dt,
 float fieldMove(float& x, float& y, float& z, float dx, float dy, float dz, float* bump);
 
 const FieldObj* fieldObjects();
+FieldObj* fieldObjectsRW();             // (the ocean duo: the follower mirrors the leader's field)
+Critter*  fieldCrittersRW();
+School*   fieldSchoolsRW();
+void      fieldMirror(bool on);         // ...and while it does, nothing here is dreamt or forgotten (things only move)
 const Critter*  fieldCritters();
 const School*   fieldSchools();
 float fieldNearest(uint8_t objType);     // metres to the nearest of a type (999 if none)

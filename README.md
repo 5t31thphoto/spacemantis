@@ -95,10 +95,12 @@ Terrestrial: Verdant, Amethyst Jungle, Rust Desert, Glacial, Crimson Forest, Glo
 - **PROBE.** Fly toward a world and it locks on; tap PROBE. A toast names it ("A ROSE SEA") with what it's like and how much lives there. The first probe of a world logs it in the pilot's **logbook** and pays exploration data.
 - **EXCURSION.** Keep flying in (closer than about 0.7 of its radius above the surface) and the verb becomes EXCURSION: the ship turns to the world and takes you all the way down.
 - **Or fly it yourself.** A world you can land on doesn't fight you: fly lower and lower until the surface is right there, and you're down.
-- **The beam-down.** The camera pulls back to your ship skimming low over the curve of the world; the teal transporter beam takes you down, the camera follows it, and the world fades in around you. On an ocean world the sub drops away from the ship on a plum beam full of cyan sparks.
+- **The beam-down.** The camera pulls back to your ship skimming low over the curve of the world; the teal transporter beam takes you down, crackling with green plasma, and the camera tips down it and rides it with you: inside the light, the sky thickening and the clouds rushing up past, until the ground comes up white and the world is around you. On an ocean world the sub (the user's art) drops away from the ship on a plum beam (#5D005D and brighter) full of teal (#007373) sparkles, and rides that down. Coming back up is the same ride the other way, out of the sky and into the stars.
 - **On a planet** (MantisPlanet's controls): walk, fish, jar bugs. **Tap a creature to scan it**: the brackets close on it while it's read; every world names its own species. **Hold A** to call the ship: it comes down out of the sky (whichever ship you're flying), and the teal beam takes you back up. (Tap A is still the screenshot.)
+- **A compass.** The astronaut's kit (MantisPlanet's wanderer had only the sun, the moss and the North Star): a thin heading tape along the top edge, N / E / S / W riding it as you turn.
 - **In an ocean** (Seadiver's controls): dive, scan what lives there. **Hold A** for the chart and tap **RECALL SUB**: the plum beam comes down through the water and takes you home.
-- **Back in orbit**, high above the world. Specimens ride in the hold; the data is already safe in the logbook.
+- **The cockpit view** (the sub; ships' cockpits to come). **Hold B** to switch between the classic view and the cockpit (as in the other games; the choice is remembered). The floodlights moved to a **double tap** on the screen (a single tap still scans). You see the sea through the canopy, the floor panels under the dash glass too, and the dash is live: the sonar (heading up: what's swimming near you, the ping going out), depth and the floor below, knots and the throttle, the floodlights and scanner lamps, your heading on the stalk monitor, and nine dials (speed, throttle, depth, the floor, pitch, turn, pressure, the water's warmth, the light). The throttle slider rides the right-hand frame. The art is the user's (`tools/art/sub.py` turns it into `src/sea/cockpit_art.h`; the white slots in the HUD version of the art become the instruments' places).
+- **Back in orbit**, high above the world, nose down so it fills the bottom of the glass, throttle back at cruise (hands off, you skim past it rather than straight back in). Specimens ride in the hold; the data is already safe in the logbook.
 
 Everything logged pays: a probed world, a creature scanned, a fish landed, a bug jarred (more for a species that world has never shown you). The logbook rides in the escape pod with the license: **exploration data is never lost**. Sell it at any station or outpost board (SELL HAUL + DATA). Hold C on the license for the journal, and again for the **worlds log**: every world probed, its type, its life, how many species you logged there.
 
@@ -219,7 +221,25 @@ src/planet/       MantisPlanet (visit.inc: the scanner, the haul, calling the sh
 src/sea/          Seadiver (visit.inc: scans to the logbook, RECALL SUB)
 ```
 
-The two worlds below allocate their big buffers when you arrive and give them back when you leave (`core::worldAlloc`), so the whole game's static RAM (~61 KB of .data + .bss) is less than MantisPlanet's alone.
+The two worlds below take everything they build when you arrive and give all of it back when you leave (`core::worldAlloc` for buffers, `core::worldTake` / `worldNew` for the many small things like creature sprites): back in space the heap is exactly where it was at boot, however many worlds you have visited, and `tools/host/game/memprobe.sh` fails the build if a trip leaves anything behind. Static RAM (.data + .bss) is ~57 KB for the whole game, less than MantisPlanet's alone.
+
+| where you are | internal RAM (heap) | PSRAM (heap) |
+| --- | --- | --- |
+| space | 116 KB | 4 KB (+ the 150 KB canvas) |
+| on a planet | 226 KB | 127 KB (+ the 150 KB overlay) |
+| in an ocean | 223 KB | 37 KB (+ the overlay) |
+
+### The flash footprint (and how to shrink it later)
+
+Measured on the workflow build: 1,833,829 bytes (28% of the 6.25 MB app slot), against 1,252,429 for SpaceMantis before the merge; the +581 KB is all of MantisPlanet and Seadiver (as three separate apps they'd be ~3.2 MB). Roughly: Arduino + M5Unified + M5GFX ~0.65 MB, the Wi-Fi/ESP-NOW driver ~0.45 MB, our code and art ~0.7 MB. Ways to cut it without losing anything, most certain first (get `.pio/build/m5stack-core2/firmware.map` first, to turn the estimates into numbers):
+
+1. **Lossless art compression** (-80 to -110 KB). Most art is raw RGB565: the Mantis ship is 26 KB for 15 colours (1.9 KB deflated), the pilot helmet 10.6 KB for 13 colours, the ships 1 byte a pixel for 63 colours; the portrait and jar art compress too. The ESP32's mask ROM has inflate (miniz), so decoding costs no flash: decode each into PSRAM on first use, with a desktop test that every decoded image matches the original byte for byte. (The newer art is already run-length coded: the partner, 35 KB for 16 frames; the sub, 17 KB for five views; the cockpit, 40 KB.)
+2. **-Os for cold code, -O2 kept for hot loops** (-100 to -180 KB). The build is -O2 everywhere (inherited from MantisPlanet/Seadiver; SpaceMantis was -Os). Menus, boards, saves and lore don't need speed; the renderers, the audio and the display stream do (per-file or per-function `optimize("O2")`). Add `-fno-exceptions` (nothing throws). Needs a frame-rate check on the device.
+3. **Fold repetitive code** (-30 to -60 KB). Space's hand-drawn panels and boards into table-driven widgets; the sea's per-prop drawing code into data. The pixel baselines prove nothing changed.
+4. **Trim the libraries** (-50 to -200 KB, unknown until measured). M5GFX's board autodetect likely links every M5 device's panel and touch drivers (a Core2-only configuration); ESP-NOW may drag in WPA crypto it doesn't use.
+5. **Plain ESP-IDF instead of Arduino** (another -200 to -400 KB; a real port): Bluetooth fully out, a lean printf, every component built small; `millis`, Preferences, SD and SPI behind a thin layer in `core`.
+
+Moving the art to the SD card would shrink the binary too, but it makes the game depend on the card: not done.
 
 ### Host tools
 
@@ -229,6 +249,11 @@ The two worlds below allocate their big buffers when you arrive and give them ba
 tools/host/run_all.sh [quick]   # everything below
 tools/host/devcheck.sh          # every source down its device path (HOST undefined), syntax only
 tools/host/game/run.sh          # the whole firmware: space -> planet -> space -> same world -> sea -> space
+tools/host/game/memprobe.sh     # the heap world by world, and a leak guard over many trips
+tools/host/game/duoland.sh      # two copies of the game in one shared sky (signals): landing from it, the surface duo and the ocean duo (DUO_FILM=1: frames)
+tools/art/partner.py            # the mantis astronaut sheets -> src/planet/partner_art.h (key, cut, palette, RLE)
+tools/art/sub.py                # the sub (five views) and its cockpit -> src/core/sub_art.h, src/sea/cockpit_art.h
+tools/host/game/film.sh [ocean] # every frame of a trip down by hand and back up, to an MP4
 tools/host/space/run.sh         # soak: a bot pilot flies 6 seeds x 2 simulated hours
 tools/host/space/worldsnap.cpp  # frames of the world flow: approach, probe, excursion, beam-down, return, records
 tools/host/planet/run.sh        # MantisPlanet's suite, incl. 59 golden frames (pixel-identical to the reference)
@@ -269,6 +294,14 @@ Two pilots on two Core2s, near each other: both dock, open SIGNAL and **commissi
 
 - Target the other ship: **HAIL** opens a chat window (presets and a keyboard); **TAG** fires a harmless volley that only lands if you are on them. Get tagged and you are it.
 - The anchor's contacts (pirates, merchants, pods) appear in both skies; shooting down a shared pirate counts for both pilots' work. The meeting sky's dock posts **PIRATE NEST (CO-OP)**.
+- The shared sky has a **world** in it, the same world for both of you (the session seeds it, nothing from either pilot's own universe). Either of you can go down to it, or both. While you're down, the link stays up: the other pilot sees your ship parked low over the world with its beam down to the ground ("MANTIS-3456 BEAMED DOWN TO ..."). If the anchor goes down, the guest flies the shared ships until it's back, so the sky doesn't freeze. You come back up into the same session.
+- **Down there together** (the surface duo, `src/planet/duo.inc`). Every device dreams its own world as its pilot walks, so two pilots share one dream: whoever was down first *leads* (a tie goes to the anchor); the other lands beside them, and while they're within about 10 m the follower's device mirrors the leader's dream: the same trees and stones, the same creatures, the same distance walked (the same biomes), the same clock and sky. Each sees it from where they stand; you see each other (the mantis astronaut, front, back or side, walking or standing, lit by the world's light and hidden behind whatever's nearer). Drift apart and the dreams part: the other pilot fades to a flickering ghost and then only the **compass** knows where they are (a diamond with the metres to them; an arrow at the end of the tape when they're behind you). Walk back and the dreams cohere again.
+  - **Tap their card**: a wave. **Tap the compass**: "come over here" (an arrow flashes their way on their screen).
+  - **Scan a creature they've scanned too**: it's **CONFIRMED**, a 40cr bonus for each of you, and the logbook keeps the credit: who found it, who confirmed it (the worlds log lists them under WITH OTHER PILOTS).
+  - **Trade**: hold on their card to offer a fish (or a bug) from your hold; they tap your card to take it. You can stand together and fish the same water.
+- **Under the water together** (the ocean duo, `src/sea/duo.inc`). The shared world is an ocean about two times in five. The same rules as the surface: whoever was down first leads, the other drops in 8 m beside them, and within about 12 m the follower's sea is the leader's: the same seabed (dreamt from where the leader is, as far along as the leader is), the same kelp and stones, the same creatures and schools, the same clock. Their sub shows whichever of the sheet's five views faces you (top, front, side, back, bottom), lit by the water's light (their floodlights glow at the nose), hidden behind any rock or kelp that's nearer, and only through the glass in the cockpit view. The two hulls ease apart rather than pass through each other. Past about 18 m the dreams part; the compass (or the cockpit's sonar, where they're a plum-and-teal blip) shows the way back.
+  - **Tap their sub**: a wave. **Tap the compass** (or the sonar on the dash): "come over here".
+  - Scans confirm as on the surface (the same bonus and credits). Nothing to trade down there: the sea keeps no specimens.
 - Leaving by any gate ends the session; your own gate takes you home. The meeting sky is never written to your map or your save; powering off there wakes you at home.
 
 Transport: ESP-NOW now (`src/sig_transport_espnow.cpp`, no router). A Wi-Fi backend implements the same four calls in `src/sig_transport.h`; it must only make outbound, TLS connections (no listening sockets on the device), keep credentials on the SD card rather than in firmware, and use a fresh random session topic per meeting.

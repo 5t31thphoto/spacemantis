@@ -19,10 +19,12 @@
 #include "haptics.h"
 #include "audio.h"
 #include "databank.h"
+#include "cockpit.h"
 #include "../core/world.h"
 #include "../core/logbook.h"
 #include "../core/font.h"
 #include "../core/haptics.h"
+#include "../core/beams.h"
 
 static float subX = 0.f, subY = 0.f, subZ = -5.f;
 static float subSpeed = 0.f;
@@ -55,6 +57,7 @@ static uint32_t s_t0 = 0;               // millis() when this sea began: its clo
 static uint32_t s_prevUs = 0;
 static bool s_prevInit = false;
 #include "visit.inc"
+#include "duo.inc"
 
 // where the thing being read is right now (false: gone)
 static bool scanTarget(float& wx, float& wy, float& wz) {
@@ -117,6 +120,7 @@ static void serviceScan(float dt) {
     if (scanT >= 1.f) {
         bool fresh = databankAdd(scanSp);
         visitLogScan(scanSp);
+        if (s_visit) duoScanned(0x5EA000u + scanSp, speciesName(scanSp));   // (the ocean duo: the second pilot to read it confirms it)
         sfxUi(fresh ? UI_SCAN_NEW : UI_SCAN_OK);
         hx::scanDone(fresh);
         cardOpen(CARD_SCAN, scanSp, fresh);
@@ -173,9 +177,19 @@ static void seaFrameImpl() {
         else if (ev.aClick) sonarPing();
         if (ev.cHold) { cardOpen(CARD_BANK, 0, false); sfxUi(UI_CARD); hx::pop(0.25f, 0.02f); }
         else if (ev.cClick) { helmSetThrottle(0.5f); message("CRUISE", 0.9f); sfxUi(UI_CRUISE); hx::pop(0.2f, 0.02f); }
-        if (ev.bHold) { lightsOn = !lightsOn; lightsAuto = false; sfxUi(lightsOn ? UI_LIGHTS_ON : UI_LIGHTS_OFF); message(lightsOn ? "FLOODLIGHTS ON" : "FLOODLIGHTS OFF", 1.f); hx::pop(0.3f, 0.03f); }
+        if (ev.bHold) {                                     // hold B: the view (the classic one, or the cockpit), as in the other games
+            cockpitSet(!cockpitOn()); message(cockpitOn() ? "COCKPIT VIEW" : "CLASSIC VIEW", 1.f); sfxUi(UI_CARD); hx::pop(0.25f, 0.02f);
+        }
         else if (ev.bClick) { helmLevel(); message("LEVEL", 0.9f); sfxUi(UI_LEVEL); hx::pop(0.2f, 0.02f); }
-        if (ev.tap) tryScan(ev.tapX, ev.tapY);
+        if (ev.tap) {                                       // a tap scans; a double tap: the floodlights
+            static uint32_t lastTapMs = 0; static int lastTapX = 0, lastTapY = 0;
+            uint32_t now = millis();
+            if (lastTapMs && now - lastTapMs < 380 && abs(ev.tapX - lastTapX) < 40 && abs(ev.tapY - lastTapY) < 40) {
+                lastTapMs = 0;
+                lightsOn = !lightsOn; lightsAuto = false; sfxUi(lightsOn ? UI_LIGHTS_ON : UI_LIGHTS_OFF); message(lightsOn ? "FLOODLIGHTS ON" : "FLOODLIGHTS OFF", 1.f); hx::pop(0.3f, 0.03f);
+            } else if (duoTap(ev.tapX, ev.tapY)) lastTapMs = 0;   // the other pilot: a wave, or "come over here"
+            else { lastTapMs = now; lastTapX = ev.tapX; lastTapY = ev.tapY; tryScan(ev.tapX, ev.tapY); }
+        }
     }
     // floodlights come on by themselves as the light goes, until you choose
     if (lightsAuto) lightsOn = g_scene.light < 0.22f || g_scene.depth > 60.f;
@@ -199,6 +213,7 @@ static void seaFrameImpl() {
     if (bumped && !wasBumped) { hx::bump(bumpMax); sfxBump(bumpMax); subSpeed *= 0.35f; fieldScare(subX, subY, subZ, 12.f); }
     wasBumped = bumped;
     distanceTravelled += movedH;
+    duoStep(dt);                                           // the ocean duo: together, the leader's dream is mine
     journeyUpdate(distanceTravelled, yaw, movedH, -subZ);
     terrainUpdate(subX, subY, distanceTravelled);
     float realSpeed = movedH / dt;
@@ -257,6 +272,8 @@ static void seaFrameImpl() {
     if (bannerT > 0.f) bannerT -= dt;
     if (msgT > 0.f) msgT -= dt;
     g_hud.throttle = helmThrottle();
+    g_hud.cockpit = cockpitOn();
+    duoHud();
     g_hud.scanT = scanKind ? scanT : (scanDoneT > 0.f ? 1.01f : 0.f);
     g_hud.scanX = scanPx; g_hud.scanY = scanPy;
     if (msgT > 0.f) { g_hud.banner = msgText; g_hud.bannerA = msgT > 0.3f ? 1.f : msgT / 0.3f; }
@@ -270,7 +287,11 @@ static void seaFrameImpl() {
         if (g_hud.muteA <= 0.f) muteIconAt = 0;
     }
     renderFrame(subX, subY, subZ, yaw, pitch, t);
+    bool ov = cardKind() == CARD_NONE;                     // (a card has the overlay to itself)
+    if (ov) cockpitFrame(subX, subY, dt);                  // the overlay put back (the canopy and its instruments, in that view)
     visitFrame(dt);
+    if (ov) duoOverlay(core::overlayBuffer());             // the other pilot's sub (the ocean duo)
+    if (ov) cockpitShow();
     core::displayPresent();
 }
 
@@ -302,6 +323,7 @@ static void worldInit(uint32_t seed, const core::Recipe* recipe) {
     sea::fieldInit(subX, subY, yaw0, distanceTravelled);
     sea::sceneInit();
     sea::databankLoad();
+    sea::cockpitLoad();                       // the view you last flew from
     if (sea::audioMuted()) bootMuted = true;
     sea::sfxMoment(sea::MOMENT_INTRO);
     hx::heartbeat();
@@ -313,6 +335,7 @@ void seaEnter(const core::Ticket& tk) {
     s_t0 = millis();
     worldInit(tk.recipe.seed | 1u, &tk.recipe);
     visitReset();
+    duoReset();
 }
 void seaFrame() { seaFrameImpl(); }
 void seaLeave() {
@@ -322,11 +345,69 @@ void seaLeave() {
     hx::hold(hx::HUM_ENGINE, 0.f); hx::hold(hx::HUM_RUMBLE, 0.f);
     g_recallChip = false;
     s_visit = false;
+    duoReset();                                            // (off: s_visit is false)
 }
 }
 
 #ifdef HOST
-namespace sea { void hostRecall() { recallSub(); } }
+namespace sea {
+void hostRecall() { recallSub(); }
+void hostLights(bool on) { lightsOn = on; lightsAuto = false; }   // (as the double tap)
+// films: where both subs are (x, y, z, yaw; theirs as you see it), and a pilot's hands: turn and pitch toward a
+// heading at the helm's own rates and with its heavy feel (no snapping), and set the throttle
+void hostPoses(float* me, float* them) {
+    me[0] = subX; me[1] = subY; me[2] = subZ; me[3] = helmYaw();
+    them[0] = s_sd.px; them[1] = s_sd.py; them[2] = s_sd.pz; them[3] = s_sd.pyaw;
+}
+void hostFly(float yaw, float pitch, float throttle, float dt) {
+    static float ry = 0.f, rp = 0.f;
+    float k = 1.f - expf(-dt / 0.24f);
+    ry += (fmaxf(-1.1f, fminf(1.1f, core::wrapPi(yaw - helmYaw()) * 1.6f)) - ry) * k;
+    rp += (fmaxf(-0.6f, fminf(0.6f, (pitch - helmPitch()) * 1.6f)) - rp) * k;
+    helmSetAttitude(helmYaw() + ry * dt, helmPitch() + rp * dt);
+    helmSetThrottle(throttle);
+}
+void hostNight() { core::setTimeOfDay(0.f, (millis() - s_t0) / 1000.f, distanceTravelled); }   // (films: midnight)
+// the ocean duo, for duoland (as the planet's: see planet/main.cpp)
+static float lightAim(bool yaw) {   // where their beam lands, about 11 m off their nose: deg off my nose (yaw), above it (pitch)
+    float a = 11.f, cp = cosf(s_sd.ppitch);
+    float x = s_sd.px + cosf(s_sd.pyaw) * cp * a, y = s_sd.py + sinf(s_sd.pyaw) * cp * a, z = s_sd.pz + sinf(s_sd.ppitch) * a;
+    if (!S.here) return 0.f;
+    if (yaw) return core::wrapPi(atan2f(y - subY, x - subX) - helmYaw()) * 57.29578f;
+    return (atan2f(z - subZ, fmaxf(0.1f, hypotf(x - subX, y - subY))) - helmPitch()) * 57.29578f;
+}
+const char* hostDuoState() {
+    static char b[200];
+    snprintf(b, sizeof b, "duo=%d here=%d leader=%d together=%d live=%d dist=%.1f have=%d confirmed=%d theirScans=%d fish=0 bugs=0 waves=%d card=%d t=%.1f D=%.1f rel=%.1f up=%.1f light=%.2f tod=%.2f lrel=%.1f lup=%.1f spd=%.2f tspd=%.2f",
+             S.on, S.here, S.leader, s_sd.together, s_sd.live, S.here ? duoDist() : -1.f, s_sd.haveN, S.confirmedN, S.theirScanN,
+             S.seenGesture, s_sd.boxX1 > s_sd.boxX0, (millis() - s_t0) / 1000.f, distanceTravelled,
+             S.here ? core::wrapPi(atan2f(s_sd.py - subY, s_sd.px - subX) - helmYaw()) * 57.29578f : 0.f,   // where the compass shows them (deg, + right)
+             S.here ? (atan2f(s_sd.pz - subZ, fmaxf(0.1f, duoDist())) - helmPitch()) * 57.29578f : 0.f,   // and above (+) or below my nose
+             g_scene.light, g_scene.tod, lightAim(true), lightAim(false), subSpeed, S.them.speed);
+    return b;
+}
+void hostDuoNudge(float dx, float dy) {   // dy: away from them (negative: toward); dx: to the side (the leader keeps swimming)
+    float ax = subX - s_sd.px, ay = subY - s_sd.py, l = fmaxf(0.1f, hypotf(ax, ay)); ax /= l; ay /= l;
+    subX += ay * dx + ax * dy; subY += -ax * dx + ay * dy;
+}
+void hostDuoNear(int& n, uint32_t& x) {   // the things within 9 m of the follower, on either device
+    float cx = S.leader == 1 ? s_sd.px : subX, cy = S.leader == 1 ? s_sd.py : subY;
+    const FieldObj* o = fieldObjects(); n = 0; x = 0;
+    for (int i = 0; i < FIELD_N; i++) {
+        if (o[i].type == OBJ_NONE) continue;
+        float wx = o[i].x - cx, wy = o[i].y - cy;
+        if (wx * wx + wy * wy < 81.f) { n++; x ^= o[i].seed * 2654435761u + o[i].type; }
+    }
+}
+void hostDuoScan(uint32_t key) { bool f; core::logSpecies(core::g_ticket.worldKey, key, 45, &f); duoScanned(key, "TEST CREATURE"); }
+void hostDuoWave() { core::duoWave(S); }
+void hostDuoFace() { float a = atan2f(s_sd.py - subY, s_sd.px - subX); helmSetAttitude(a, atan2f(s_sd.pz - subZ, fmaxf(0.1f, duoDist()))); }
+const char* hostDuoCredit(uint32_t key) {
+    static char b[80]; const core::Credit* c = core::logCreditFor(core::g_ticket.worldKey, key);
+    snprintf(b, sizeof b, "%s found=%s confirmed=%s", c ? c->name : "-", c ? c->found : "-", c ? c->confirmed : "-");
+    return b;
+}
+}
 #endif
 
 #ifdef SEA_STANDALONE

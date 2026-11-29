@@ -29,6 +29,7 @@ struct Ticket {
     uint32_t worldKey;        // a stable key for this world (journal, codex)
     Sprite ship;              // the ship you came down from (it comes back for you)
     Haul haul;                // filled in while you're down there
+    uint8_t duo;              // 1: from a shared sky (signals): the other pilot may come down to this world too
 };
 extern Ticket g_ticket;
 

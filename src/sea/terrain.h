@@ -20,6 +20,7 @@ inline uint8_t tmFeat(uint8_t m) { return m >> 5; }
 
 void terrainInit(float px, float py, float D);
 void terrainUpdate(float px, float py, float D);   // scrolls and dreams new cells (bounded work per call)
+void terrainDreamer(bool other, float x, float y, float D);   // the ocean duo: cells dreamt as the leader (at x, y, D) dreams them
 
 // The seabed height under a point (bilinear), metres. Outside the grid, the shape function directly.
 float terrainFloor(float x, float y);

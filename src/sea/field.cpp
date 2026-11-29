@@ -171,9 +171,13 @@ static void spawnCritter(Critter& c, uint8_t kind, float yaw) {
     c.t0 = g_scene.t;
 }
 
+// The ocean duo: the follower's field is the leader's (mirrored in): nothing dreamt or forgotten here, things only move.
+static bool s_mirror = false;
+void fieldMirror(bool on) { s_mirror = on; }
+
 static void tickCritters(float yaw, float t, float dt, float speed) {
     const BiomeParams& b = biomeAt(s_D);
-    for (int k = 0; k < CR_KINDS; k++) {
+    for (int k = 0; k < CR_KINDS && !s_mirror; k++) {
         float w = weightOf(b, (uint8_t)k);
         if (w <= 0.01f) continue;
         s_next[k] -= dt * w;
@@ -195,10 +199,10 @@ static void tickCritters(float yaw, float t, float dt, float speed) {
         float dx = c.x - s_px, dy = c.y - s_py, dz = c.z - s_pz;
         float d = sqrtf(dx * dx + dy * dy + dz * dz);
         float age = t - c.t0;
-        if (d > 80.f || (age > 4.f && d > 62.f && c.mood != MOOD_PASS)) { c.on = false; continue; }
-        if (c.mood == MOOD_PASS && age > 70.f) { c.on = false; continue; }
+        if (!s_mirror && (d > 80.f || (age > 4.f && d > 62.f && c.mood != MOOD_PASS))) { c.on = false; continue; }
+        if (!s_mirror && c.mood == MOOD_PASS && age > 70.f) { c.on = false; continue; }
         // moods: bolt from a fast close pass, come and look if you're still and they're the curious kind
-        if (c.mood != MOOD_PASS) {
+        if (c.mood != MOOD_PASS && !s_mirror) {
             if (d < 4.f + speed * 0.9f && speed > 2.5f && c.mood != MOOD_FLEE && c.kind != CR_TRIPOD) {
                 c.mood = MOOD_FLEE; c.timer = 3.f;
                 float l = fmaxf(0.1f, sqrtf(dx * dx + dy * dy));
@@ -221,7 +225,7 @@ static void tickCritters(float yaw, float t, float dt, float speed) {
         float ex = c.tx - c.x, ey = c.ty - c.y, ez = c.tz - c.z;
         float el = sqrtf(ex * ex + ey * ey + ez * ez);
         float sp = h.speed * (c.mood == MOOD_FLEE ? 2.6f : 1.f);
-        if (el < 1.f && c.mood == MOOD_WANDER) { newTarget(c, true); }
+        if (el < 1.f && c.mood == MOOD_WANDER && !s_mirror) { newTarget(c, true); }
         float wx = el > 0.01f ? ex / el * sp : 0.f, wy = el > 0.01f ? ey / el * sp : 0.f, wz = el > 0.01f ? ez / el * sp * 0.5f : 0.f;
         if (c.kind == CR_JELLY) { wz += 0.12f * sinf(t * 0.9f + c.phase); }
         float k = 1.f - expf(-dt / (c.kind == CR_DOLPHIN ? 0.6f : 1.5f));
@@ -254,7 +258,7 @@ static void spawnSchool(School& s, uint8_t kind, float yaw, bool bait) {
 static void tickSchools(float yaw, float t, float dt, float speed) {
     const BiomeParams& b = biomeAt(s_D);
     s_schoolNext -= dt;
-    if (s_schoolNext <= 0.f) {
+    if (s_schoolNext <= 0.f && !s_mirror) {
         s_schoolNext = 6.f + frand() * 8.f;
         float w[SCH_KINDS] = {b.fishReef, b.fishSilver, b.fishGlow, b.fishDark};
         float sum = w[0] + w[1] + w[2] + w[3];
@@ -273,10 +277,10 @@ static void tickSchools(float yaw, float t, float dt, float speed) {
         if (!s.on) continue;
         float dx = s.x - s_px, dy = s.y - s_py, dz = s.z - s_pz;
         float d = sqrtf(dx * dx + dy * dy + dz * dz);
-        if (d > 75.f || t - s.t0 > 120.f) { s.on = false; continue; }
+        if (!s_mirror && (d > 75.f || t - s.t0 > 120.f)) { s.on = false; continue; }
         // the school wanders around you; a bait ball holds station and wheels
         float ex = s.tx - s.x, ey = s.ty - s.y;
-        if (ex * ex + ey * ey < 4.f || frand() < dt * 0.05f) {
+        if (!s_mirror && (ex * ex + ey * ey < 4.f || frand() < dt * 0.05f)) {
             float a = frand() * kTau, r = 10.f + frand() * 18.f;
             s.tx = s_px + r * cosf(a); s.ty = s_py + r * sinf(a);
             float fl = terrainFloor(s.tx, s.ty);
@@ -342,6 +346,7 @@ void fieldTick(float x, float y, float z, float yaw, float D, float t, float dt,
         float dx = o.x - x, dy = o.y - y;
         float d2 = dx * dx + dy * dy;
         if (d2 > FIELD_R * FIELD_R) {
+            if (s_mirror) continue;
             if (budget-- <= 0) { o.type = OBJ_NONE; o.solid = false; continue; }
             float ang = yaw + (frand() - 0.5f) * 3.2f;
             spawnClear(o, ang, FIELD_R * (0.86f + 0.13f * frand()));
@@ -401,6 +406,9 @@ float fieldMove(float& x, float& y, float& z, float dx, float dy, float dz, floa
 }
 
 const FieldObj* fieldObjects() { return s_obj; }
+FieldObj* fieldObjectsRW() { return s_obj; }
+Critter* fieldCrittersRW() { return s_cr; }
+School* fieldSchoolsRW() { return s_sc; }
 const Critter* fieldCritters() { return s_cr; }
 const School* fieldSchools() { return s_sc; }
 float fieldNearest(uint8_t t) { return t < OBJ_TYPES ? s_nearest[t] : 999.f; }

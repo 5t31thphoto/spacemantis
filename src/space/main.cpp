@@ -27,6 +27,9 @@
 #include "../core/logbook.h"
 #include "../core/display.h"
 #include "../core/audio.h"
+#include "../core/beams.h"
+#include "../core/duo.h"
+#include "../core/sub_art.h"
 #include "sound.h"
 #include "mantis_pod_icon.h"
 #include "mantis_body_icon.h"
@@ -362,8 +365,13 @@ static uint16_t netNextId = 1;
 static bool itMe = false;                      // tag: who is "it"
 static int tagsGiven = 0, tagsTaken = 0, tagHits = 0;
 static float netSendT = 0, npcSyncT = 0;
+static uint32_t sharedCosmos = 0;     // while the shared sky is built: its worlds come from the session, not your universe
+static bool bgAway = false;           // netTick from the director while you're down on a world
 static bool signalsOn();
 static void netTick();
+static bool meAway();
+static bool peerAway();
+static int nearestWorldTo(V3 p);
 static void leaveMeeting(bool sayBye);
 static void makeMeetingScene(uint32_t seed);
 static int signalsFee();
@@ -1547,6 +1555,26 @@ static void placeDestGates(int want, V3 avoidDir = V3{0, 0, 0}) {
   }
 }
 
+// Where a body sits in the sky: on the system's ecliptic (the plane through you and the star), at some angle
+// around from the star. Bodies are spread out around it, never bunched (and never in the star's glare).
+static V3 orbitDir(float phase, float tilt) {
+  V3 a = norm(sunDir), b = norm(cross(V3{0, 1, 0}, a));
+  if (len(b) < 0.1f) b = V3{1, 0, 0};
+  V3 n = norm(cross(a, b));
+  return norm(a * cosf(phase) + b * sinf(phase) + n * tilt);
+}
+static V3 spreadDir() {   // the place on the ecliptic farthest from every body (and the star) already here
+  V3 best = orbitDir(1.6f, 0.f); float bestGap = -2.f;
+  for (int k = 0; k < 24; k++) {
+    float phase = k * 0.2618f + rf(-0.1f, 0.1f);
+    V3 d = orbitDir(phase, rf(-0.15f, 0.15f));
+    float gap = 1.f - dot(d, norm(sunDir));                // the star counts too
+    for (auto &o : objs) if (o.kind == K_BODY && !isStarBody(o.bodyType)) gap = fminf(gap, 1.f - dot(d, norm(o.p - shipPos)));
+    if (gap > bestGap) { bestGap = gap; best = d; }
+  }
+  return best;
+}
+
 static void spawnBody(uint8_t type, float dist, float radius, V3 dir) {
   Obj *b = newObj(K_BODY);
   if (!b) return;
@@ -1561,7 +1589,9 @@ static void spawnBody(uint8_t type, float dist, float radius, V3 dir) {
   } else if (type == BT_ROCKY || type == BT_OCEAN) {
     // a world: the same one every visit (its seed is the place's and the cosmos's), until the universe is wiped
     uint32_t ph = placeHash(hereName);
-    b->seed = ph ^ (sm::sheet().universeSeed * 0x9E3779B1u) ^ (type == BT_OCEAN ? 0x0CEA4u : 0x7E44Au);
+    if (sharedCosmos) ph = 0x5EA5u;   // the shared sky: nothing from either pilot's own universe (two chips, one world)
+    uint32_t cosmos = sharedCosmos ? sharedCosmos : sm::sheet().universeSeed;
+    b->seed = ph ^ (cosmos * 0x9E3779B1u) ^ (type == BT_OCEAN ? 0x0CEA4u : 0x7E44Au);
     b->o = Basis::facing(V3{0.3f, 0.2f, 0.93f}, V3{0.1f, 1.f, 0.05f});   // its poles stay put too
     const core::Recipe &r = worldRecipe(*b);
     b->col = rgb(r.land[0], r.land[1], r.land[2]);
@@ -1627,11 +1657,17 @@ static void makeRealScene(const char *place, bool station) {
   uint32_t wh = placeHash(hereName) ^ (sm::sheet().universeSeed * 0x2545F491u);
   bool giant = !station || ((wh >> 4) % 100) < 55;
   bool world = !giant || ((wh >> 11) % 100) < 45;
-  V3 side = norm(shipB.f * rf(0.3f, 0.8f) + shipB.r * (rf(0, 1) < 0.5f ? -1.f : 1.f) + shipB.u * rf(-0.4f, 0.4f));
-  if (giant) spawnBody(BT_GIANT, rf(520, 820), rf(170, 290), side);
+  // around the star, not bunched: the giant somewhere off to one side of it, a world wherever the sky's emptiest
+  if (giant) spawnBody(BT_GIANT, rf(520, 820), rf(170, 290), orbitDir((rf(0, 1) < 0.5f ? -1.f : 1.f) * rf(1.0f, 2.4f), rf(-0.12f, 0.12f)));
   if (world) {
-    V3 wside = giant ? norm(shipB.f * rf(0.2f, 0.6f) - side * 0.8f + shipB.u * rf(-0.3f, 0.3f)) : side;
-    spawnBody(((wh >> 17) % 100) < 42 ? BT_OCEAN : BT_ROCKY, rf(620, 950), rf(130, 220), wside);   // an ocean world, or a terrestrial one
+    uint8_t wt = ((wh >> 17) % 100) < 42 ? BT_OCEAN : BT_ROCKY;   // an ocean world, or a terrestrial one
+    const Obj *g = nullptr;
+    for (auto &o : objs) if (o.kind == K_BODY && o.bodyType == BT_GIANT) g = &o;
+    if (g && ((wh >> 23) % 100) < 25) {                 // sometimes it's the giant's moon: close by it in the sky, nearer you
+      V3 gd = norm(g->p - shipPos), side = norm(cross(gd, V3{0, 1, 0}) * (rf(0, 1) < 0.5f ? -1.f : 1.f) + V3{0, rf(-0.4f, 0.4f), 0});
+      float gdist = len(g->p - shipPos);
+      spawnBody(wt, gdist * rf(0.72f, 0.85f), rf(90, 140), norm(gd + side * (g->radius / gdist * 1.6f + 0.12f)));
+    } else spawnBody(wt, rf(620, 950), rf(130, 220), spreadDir());   // otherwise wherever the sky's emptiest, around the star
   }
   V3 stationDir{0, 0, 0};
   if (station) {
@@ -2837,6 +2873,7 @@ static void updateInput() {
   bool flying = !stationOpen && !endingOpen && !lostOpen && !bootOpen && !statusOpen && !mapOpen && !chatOpen && dockAnim <= 0 && !alienHolds();
   core::PadOut po;
   pad.update(PAD, flying, throttleT, po);
+  if (descent == DS_TRANSIT || descent == DS_RISE) return;   // the beam scenes play out; the glass isn't live
   if ((po.dx || po.dy) && launchAnim <= 0) {
     // slide = look around: direct yaw + pitch (not roll)
     autoNav = false; orbitObj = -1;   // the pilot takes the stick
@@ -3119,7 +3156,7 @@ static void updateContacts() {
   for (int i = 0; i < MAX_OBJ; i++) {
     Obj &o = objs[i];
     if (o.kind == K_NONE || o.remote) continue;   // the other pilot moves by their own hand
-    if (inMeeting && net::role() == net::ROLE_GUEST && o.net && o.net < 1000 && o.kind == K_SHIP) { o.p += o.v * dt; continue; }   // the anchor's ships: puppets here
+    if (inMeeting && net::role() == net::ROLE_GUEST && o.net && o.net < 1000 && o.kind == K_SHIP && !peerAway()) { o.p += o.v * dt; continue; }   // the anchor's ships: puppets here (unless the anchor's down on a world: then we fly them)
     if (o.timer > 0) o.timer -= dt;
     if (o.spin != 0 && o.kind != K_SHIP && o.kind != K_STATION) { o.o.roll(o.spin * dt); o.o.yaw(o.spin * 0.37f * dt); o.o.fix(); }
     if (o.kind == K_STATION) { o.o.roll(o.spin * dt); o.o.fix(); }
@@ -3328,6 +3365,7 @@ static void updateWorld() {
   if (launchAnim > 0) launchAnim -= dt;
   if (returnFx > 0.f) returnFx -= dt * 0.9f;
   if (descent == DS_TRANSIT) { transitTick(); return; }   // the beam-down scene: the world below takes over
+  if (descent == DS_RISE) { riseTick(); return; }         // ...and the ride back up
 
   // attitude: tilt aims, with a little mass
   if (descent == DS_AUTO) descentStep();
@@ -4395,7 +4433,8 @@ static void drawWorldsLog() {
   cv.setTextColor(LIME_L); cv.setCursor(9, 53); cv.print("WORLDS LOG");
   cv.setTextColor(rgb(230, 190, 230)); cv.setCursor(252, 53); cv.print("POD RECORD");
   if (!lb.worldN) { cv.setTextColor(DIM); cv.setCursor(9, 72); cv.print("no worlds probed yet. PROBE one from orbit."); }
-  for (int i = 0; i < lb.worldN && i < 9; i++) {
+  int shown = lb.creditN ? 5 : 9;   // species logged with another pilot get the bottom of the box
+  for (int i = 0; i < lb.worldN && i < shown; i++) {
     const core::WorldEntry &w = lb.world[i];
     int y = 68 + i * 18;
     cv.fillCircle(16, y + 4, 6, rgb(w.sea[0], w.sea[1], w.sea[2]));
@@ -4403,6 +4442,17 @@ static void drawWorldsLog() {
     cv.setTextColor(i == 0 ? TEAL_L : TXT); cv.setCursor(28, y); cv.print(w.name);
     cv.setTextColor(GOLD); cv.setCursor(160, y); cv.print(w.type);
     cv.setTextColor(DIM); cv.setCursor(28, y + 9); cv.printf("%s  life %s  %u species", w.kind == core::WK_OCEAN ? "ocean" : "terrestrial", core::lifeWord(w.life), w.species);
+  }
+  if (lb.creditN) {   // logged with another pilot (signals): who found it > who confirmed it
+    cv.fillRect(4, 160, 312, 12, rgb(0, 52, 56));
+    cv.setTextColor(LIME_L); cv.setCursor(9, 162); cv.print("WITH OTHER PILOTS");
+    cv.setTextColor(rgb(150, 235, 220)); cv.setCursor(166, 162); cv.print("FOUND BY > CONFIRMED");
+    for (int i = 0; i < lb.creditN && i < 5; i++) {
+      const core::Credit &c = lb.credit[i];
+      int y = 176 + i * 12;
+      cv.setTextColor(c.confirmed[0] ? GOLD : TXT); cv.setCursor(9, y); cv.print(c.name);
+      cv.setTextColor(DIM); cv.setCursor(130, y); cv.printf("%.11s > %.11s", c.found, c.confirmed[0] ? c.confirmed : "...");
+    }
   }
 }
 
@@ -4967,6 +5017,14 @@ static void makeMeetingScene(uint32_t seed) {
   shipPos = V3{0, 0, 0}; prevShipPos = shipPos;
   shipB = Basis::facing(V3{0, 0, 1}, V3{0, 1, 0});
   spawnBody(BT_GIANT, 760.f, 210.f, norm(V3{-0.7f, 0.15f, 0.7f}));
+  // and a world either pilot can go down to: the same world on both devices (the session seeds it)
+  sharedCosmos = seed ? seed : 1;
+  uint8_t wt = (rnd() % 100) < 42 ? BT_OCEAN : BT_ROCKY;               // an ocean to dive together, or a world to walk
+#ifdef HOST
+  if (const char *mw = getenv("SM_MEET_WORLD")) wt = mw[0] == 'o' ? BT_OCEAN : BT_ROCKY;   // (duoland runs both)
+#endif
+  spawnBody(wt, 660.f, 150.f, norm(V3{0.75f, -0.25f, 0.6f}));
+  sharedCosmos = 0;
   uint8_t looks[4] = {makeLook(SS_HEXCORE, BR_LIMINAR), makeLook(SS_RING, BR_MALTAPLEX), makeLook(SS_HABITAT, BR_DESERET), makeLook(SS_SPINDLE, BR_PORTEX)};
   V3 sp = V3{60.f, 10.f, 210.f};
   placeStation(sp, norm(V3{0, 0, 0} - sp), looks[rnd() % 4]);
@@ -4998,6 +5056,16 @@ static void leaveMeeting(bool sayBye) {
   if (remoteIdx >= 0) { objs[remoteIdx].kind = K_NONE; remoteIdx = -1; }
 }
 
+// Away: beaming down, down on a world, or beaming back up. Your ship waits in low orbit; the other pilot sees it
+// parked over the world with the beam under it, and whoever is still flying keeps the shared sky going.
+static bool meAway() { return bgAway || descent == DS_TRANSIT || descent == DS_RISE; }
+static bool peerAway() { return inMeeting && net::remote().atMs && (net::remote().flags & 8); }
+static int nearestWorldTo(V3 p) {
+  int best = -1; float bd = 1e30f;
+  for (int i = 0; i < MAX_OBJ; i++) if (isWorld(objs[i])) { float d = len(objs[i].p - p) - objs[i].radius; if (d < bd) { bd = d; best = i; } }
+  return best;
+}
+
 // Every frame: hear the other pilot, share what the anchor spawns, tell them where we are.
 static void netTick() {
   if (net::phase() == net::PH_OFF) return;
@@ -5025,26 +5093,45 @@ static void netTick() {
       if (len(f) > 0.5f && len(u) > 0.5f) { o->o = Basis::facing(norm(f), norm(u)); }
       o->uses = r.ship; o->hostile = false; o->ghost = (r.flags & 2) != 0;
     }
+    static bool peerWasAway = false;
+    bool pa = (r.flags & 8) != 0;
+    if (pa != peerWasAway) {
+      peerWasAway = pa;
+      int wi = nearestWorldTo(V3{r.p[0], r.p[1], r.p[2]});
+      char b[72];
+      if (pa && wi >= 0) snprintf(b, sizeof(b), objs[wi].bodyType == BT_OCEAN ? "%s SENT A SUB DOWN TO %s" : "%s BEAMED DOWN TO %s", net::peerName(), objs[wi].name);
+      else snprintf(b, sizeof(b), "%s IS BACK IN THE SKY", net::peerName());
+      if (!bgAway) { setBanner(b, 2600); hx::pop(0.25f, 0.03f); }
+      if (pa && net::role() == net::ROLE_GUEST && !bgAway) noteBanner("THEIR SHIPS ARE YOURS TO FLY TILL THEY'RE BACK", 2400);
+    }
   }
   netSendT -= dt;
   if (netSendT <= 0.f) {
     netSendT = 0.08f;   // ~12 Hz
     V3 v = shipB.f * shipSpeed;
     float p[3] = {shipPos.x, shipPos.y, shipPos.z}, vv[3] = {v.x, v.y, v.z}, f[3] = {shipB.f.x, shipB.f.y, shipB.f.z}, u[3] = {shipB.u.x, shipB.u.y, shipB.u.z};
-    uint8_t flags = (uint8_t)((theater == TH_COMBAT ? 1 : 0) | (cloakT > 0.f ? 2 : 0) | (itMe ? 4 : 0));
+    uint8_t flags = (uint8_t)((theater == TH_COMBAT ? 1 : 0) | (cloakT > 0.f ? 2 : 0) | (itMe ? 4 : 0) | (meAway() ? 8 : 0));
     net::sendState(p, vv, f, u, sm::sheet().activeShip, flags);
   }
-  // shared spawns: the anchor shares what appears; the guest only shows what it is told
-  if (net::role() == net::ROLE_ANCHOR) {
+  // shared spawns: the anchor shares what appears; the guest only shows what it is told. The shared ships are
+  // flown by the anchor, unless it's down on a world: then the guest flies them and the anchor follows its word.
+  bool anchor = net::role() == net::ROLE_ANCHOR;
+  bool iFly = anchor ? !meAway() : peerAway();
+  if (anchor) {
+    int shared = 0;
     for (auto &o : objs) {
-      if (o.net || o.remote || (o.kind != K_SHIP && o.kind != K_POD && o.kind != K_WRECK && o.kind != K_ROCK)) continue;
+      if (shared >= 3) break;   // a few a frame: the other device's inbox stays ahead of us
+      if (o.net || o.remote || meAway() || (o.kind != K_SHIP && o.kind != K_POD && o.kind != K_WRECK && o.kind != K_ROCK)) continue;
       o.net = netNextId++;
       net::SpawnMsg m{}; m.id = o.net; m.enc = o.enc; m.mesh = o.mesh; m.hostile = o.hostile; m.ghost = o.ghost; m.col = o.col; m.radius = o.radius;
       m.p[0] = o.p.x; m.p[1] = o.p.y; m.p[2] = o.p.z; m.v[0] = o.v.x; m.v[1] = o.v.y; m.v[2] = o.v.z;
       asciiCopy(m.name, sizeof(m.name), o.name);
       m.ghost |= (uint8_t)(o.kind << 4);   // the object kind rides in the high bits
       net::sendSpawn(m);
+      shared++;
     }
+  }
+  if (iFly) {
     npcSyncT -= dt;
     if (npcSyncT <= 0.f) {
       npcSyncT = 0.25f;
@@ -5054,7 +5141,8 @@ static void netTick() {
       }
       if (n) net::sendNpcs(ms, n);
     }
-  } else {
+  }
+  if (!anchor) {
     spawnTimer = 99.f;   // the guest never spawns its own contacts here
     net::SpawnMsg m;
     while (net::takeSpawn(m)) {
@@ -5067,9 +5155,9 @@ static void netTick() {
       asciiCopy(o->name, sizeof(o->name), m.name);
       if (o->kind == K_ROCK) o->uses = 3;
     }
-    net::NpcMsg n;
-    while (net::takeNpc(n)) for (auto &o : objs) if (o.net == n.id && o.kind != K_NONE) { o.p = lerp3(o.p, V3{n.p[0], n.p[1], n.p[2]}, 0.6f); o.v = V3{n.v[0], n.v[1], n.v[2]}; }
   }
+  net::NpcMsg n;
+  while (net::takeNpc(n)) if (!iFly) for (auto &o : objs) if (o.net == n.id && o.kind != K_NONE) { o.p = lerp3(o.p, V3{n.p[0], n.p[1], n.p[2]}, 0.6f); o.v = V3{n.v[0], n.v[1], n.v[2]}; }
   uint16_t id;
   while (net::takeRemove(id)) for (int i = 0; i < MAX_OBJ; i++) if (objs[i].net == id && objs[i].kind != K_NONE) { netEcho = true; if (target == i) target = -1; killObj(i); netEcho = false; }
   while (net::takeKill(id)) {   // they shot down a shared hostile: it counts for your work too
@@ -5237,6 +5325,7 @@ static void draw() {
   if (drawAlienAftermath()) { present(); return; }
   if (stationOpen) { cv.fillSprite(rgb(2, 4, 8)); drawStation(); present(); return; }
   if (descent == DS_TRANSIT && descentObj >= 0) { drawTransit(); present(); return; }
+  if (descent == DS_RISE && riseObj >= 0) { drawRise(); present(); return; }
   if (layer == 0) {
     alienLensOn = false;
     cv.fillSprite(rgb(1, 2, 5));
@@ -5282,6 +5371,7 @@ static void draw() {
       cv.drawLine(160 + (int)(cosf(a) * r0), 120 + (int)(sinf(a) * r0), 160 + (int)(cosf(a) * r1), 120 + (int)(sinf(a) * r1), rgb(90, 170, 255));
     }
   }
+  drawPeerBeam();
   drawReturnFx();
   if (crossFlash > 0.f) {
     // the crossing: a moment of pure white that falls away into the new layer
@@ -5380,7 +5470,7 @@ static void cueSound() {
     if (o.kind == K_PORTAL) portal = fmaxf(portal, clampf(1.f - distTo(o) / 140.f, 0.f, 1.f));
   }
   c.body = body; c.portal = portal;
-  c.beam = theater == TH_BEAM ? 1.f : (descent == DS_TRANSIT ? 0.7f : 0.f);
+  c.beam = theater == TH_BEAM ? 1.f : (descent == DS_TRANSIT || descent == DS_RISE ? 0.7f : 0.f);
   c.docked = stationOpen || dockAnim > 0;
   c.awe = clampf(crossFlash, 0.f, 1.f);
 }
@@ -5399,9 +5489,26 @@ static void spaceFrameImpl() {
 }
 
 namespace sm {
-void spaceBoot() { spaceInit(); spaceSoundBegin(); }
+// The worlds below talk to the other pilot through this (core/duo.h); space keeps the radio.
+static bool duoTogether() { return inMeeting && net::phase() == net::PH_IN_SKY; }
+static bool duoAnchor() { return net::role() == net::ROLE_ANCHOR; }
+static const char *duoPeer() { return net::peerName(); }
+static void duoSend(uint8_t k, const void *p, int n) { net::sendWorld(k, p, n); }
+static int duoRecv(uint8_t &k, void *p, int max) { return net::takeWorld(k, p, max); }
+static const char *duoMe() { return myCallsign(); }
+static const core::DuoLink s_duoLink = {duoTogether, duoAnchor, duoPeer, duoMe, duoSend, duoRecv};
+void spaceBoot() { spaceInit(); spaceSoundBegin(); core::duoLinkSet(&s_duoLink); }
 void spaceFrame() { spaceFrameImpl(); }
 void spaceReturn() { returnFromWorld(); spaceSoundBegin(); }
+// While you're down on a world: the space you left keeps one thread live, the other pilot (signals).
+void spaceBackground() {
+  if (net::phase() == net::PH_OFF) return;
+  uint32_t now = millis();
+  static uint32_t prev = now;
+  dt = clampf((now - prev) / 1000.f, 0.008f, 0.05f);
+  prev = now;
+  bgAway = true; netTick(); bgAway = false;
+}
 }
 
 #ifdef HOST
@@ -5413,7 +5520,7 @@ void hostTrip(bool ocean) {
   uint8_t bt = ocean ? BT_OCEAN : BT_ROCKY;
   int idx = -1;
   for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_BODY && objs[i].bodyType == bt) idx = i;
-  if (idx < 0) { spawnBody(bt, 700.f, 170.f, norm(shipB.f + shipB.r * (ocean ? -0.8f : 0.5f))); for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_BODY && objs[i].bodyType == bt) idx = i; }
+  if (idx < 0) { spawnBody(bt, 700.f, 170.f, spreadDir()); for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_BODY && objs[i].bodyType == bt) idx = i; }
   if (idx < 0) return;
   Obj &b = objs[idx];
   shipPos = b.p + norm(shipPos - b.p) * (b.radius * 1.5f); prevShipPos = shipPos;
@@ -5421,7 +5528,38 @@ void hostTrip(bool ocean) {
   target = idx;
   beginExcursion(idx);
 }
-const char *hostState() { static char b[96]; snprintf(b, sizeof b, "space: descent=%d layer=%d hold=%d data=%d", descent, layer, (int)sm::sheet().holdUsed, (int)core::logbook().data); return b; }
+// Flying down by hand (the film): no verb, no autopilot; put the ship out past a world, nose on it, and let the pilot fly.
+void hostApproach(bool ocean, float fromR) {
+  bootOpen = false;
+  uint8_t bt = ocean ? BT_OCEAN : BT_ROCKY;
+  int idx = -1;
+  for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_BODY && objs[i].bodyType == bt) idx = i;
+  if (idx < 0) { spawnBody(bt, 700.f, 170.f, spreadDir()); for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_BODY && objs[i].bodyType == bt) idx = i; }
+  if (idx < 0) return;
+  Obj &b = objs[idx];
+  shipPos = b.p + norm(shipPos - b.p) * (b.radius * fromR); prevShipPos = shipPos;
+  V3 to = norm(b.p - shipPos);
+  shipB = Basis::facing(to, norm(cross(cross(to, V3{0, 1, 0}), to) * -1.f));
+  target = -1;
+}
+float hostTransitT() { return transitT; }
+const char *hostState() { static char b[160]; snprintf(b, sizeof b, "space: descent=%d layer=%d hold=%d data=%d meet=%d phase=%d peer=%d peerAway=%d", descent, layer, (int)sm::sheet().holdUsed, (int)core::logbook().data, (int)inMeeting, (int)net::phase(), remoteIdx >= 0, (int)peerAway()); return b; }
+// signals, for the two-device test (tools/host/game/duoland): commission, and (once paired) arrive in the shared sky
+void hostCommission() { bootOpen = false; net::commission(myCallsign(), sm::sheet().activeShip); }
+void hostJoinMeeting() { sm::Trip &t = sm::trip(); t.meeting = 1; net::setTravelling(); arriveReal(false); }
+void hostTripShared() { for (int i = 0; i < MAX_OBJ; i++) if (isWorld(objs[i])) { hostTrip(objs[i].bodyType == BT_OCEAN); return; } }
+bool hostSharedOcean() { for (int i = 0; i < MAX_OBJ; i++) if (isWorld(objs[i])) return objs[i].bodyType == BT_OCEAN; return false; }
+void hostSpawnTraveler() {   // a ship in the shared sky that keeps moving (the anchor shares it)
+  Obj *o = newObj(K_SHIP); if (!o) return;
+  o->enc = sm::ENC_TRAVELER; o->mesh = M_SHUTTLE; o->col = rgb(200, 190, 160); o->radius = 3.2f;
+  o->p = shipPos + shipB.f * 120.f; o->v = shipB.r * 9.f; o->o = Basis::facing(norm(o->v), V3{0, 1, 0});
+  asciiCopy(o->name, sizeof(o->name), "TRAVELER");
+}
+void hostFaceRemote() { if (remoteIdx < 0) return; V3 to = norm(objs[remoteIdx].p - shipPos); shipB = Basis::facing(to, norm(cross(cross(to, V3{0, 1, 0}), to) * -1.f)); }
+bool hostRemoteBeam() { return peerAway() && remoteIdx >= 0; }
+int hostSharedWorld(char *name, int n) { for (int i = 0; i < MAX_OBJ; i++) if (isWorld(objs[i])) { asciiCopy(name, n, objs[i].name); return (int)objs[i].seed; } return 0; }
+int hostShipsIFly() { int c = 0; for (auto &o : objs) if (o.kind == K_SHIP && o.net && o.net < 1000 && !o.remote) c++; return c; }
+float hostShipX(int k) { for (auto &o : objs) if (o.kind == K_SHIP && o.net && o.net < 1000 && !o.remote) if (k-- == 0) return o.p.x; return 0.f; }
 }
 #endif
 

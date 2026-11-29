@@ -64,6 +64,12 @@ int fieldTick(float yaw, float distance, float timeSec, float dt, float speed, f
 void fieldBolt(int i, uint8_t& kind, float& dist);
 
 const FieldObj*     fieldObjects();
+// the surface duo: where you are on the world (the sum of your steps), and the field itself, for mirroring
+// the other pilot's dream while you're together
+void fieldWorldPos(float& x, float& y);
+void fieldSetWorldPos(float x, float y);
+FieldObj* fieldObjectsRW();
+FieldCritter* fieldCrittersRW();
 const FieldCritter* fieldCritters();     // CRIT_N slots
 bool fieldTryPet();
 const Firefly*      fieldFireflies();

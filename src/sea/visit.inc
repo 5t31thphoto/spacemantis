@@ -45,18 +45,30 @@ static void recallSub() {
 
 static inline void svPx(uint16_t* o, int x, int y, uint16_t c) { if ((unsigned)x < 320u && (unsigned)y < 240u) o[y * 320 + x] = c ? c : 0x0821; }
 // the plum beam, straight down through the water, with cyan sparks swirling up it
+static void vText(uint16_t* o, int x, int y, const char* s, uint16_t c, int size) {   // (marked for the cockpit to put back)
+    core::uiText(o, 320, 240, x, y, s, c, size);
+    sea::cockpitMark(x - 1, y - 1, x + core::uiTextWidth(s, size) + 1, y + 8 * size + 1);
+}
+static void vDissolve(float k, uint16_t c) { core::overlayDissolve(k, c); if (k > 0.f) sea::cockpitMark(0, 0, 319, 239); }
 static void plumBeam(uint16_t* o, float w, float t, int bot) {
-    const uint16_t outer = core::rgb565(120, 30, 100), inner = core::rgb565(210, 90, 180), spark = core::rgb565(90, 240, 255);
-    int wO = (int)(34 * w), wI = (int)(14 * w);
+    sea::cockpitMark(160 - (int)(48 * w) - 2, 0, 160 + (int)(48 * w) + 2, bot);
+    const core::BeamLook &L = core::beamLook(true);   // plum, #5D005D and up, with teal sparkles
+    int wO = (int)(34 * w), wI = (int)(14 * w), wC = (int)(5 * w);
     for (int y = 0; y < bot; y++) {
         float wob = 1.f + 0.12f * sinf(y * 0.07f + t * 9.f);
-        int a = (int)(wO * wob), b = (int)(wI * wob);
-        for (int x = -a; x <= a; x++) if (((x + y) & 1) == 0 || abs(x) <= b) svPx(o, 160 + x, y, abs(x) <= b ? inner : outer);
+        int a = (int)(wO * wob), b = (int)(wI * wob), c = (int)(wC * wob);
+        for (int x = -a; x <= a; x++) {
+            int ax = abs(x);
+            if (ax <= c) svPx(o, 160 + x, y, L.inner);
+            else if (ax <= b) svPx(o, 160 + x, y, L.mid);
+            else if (((x + y) & 1) == 0) svPx(o, 160 + x, y, L.outer);
+        }
     }
     for (int k = 0; k < 40; k++) {
         float u = fmodf(t * 0.7f + k * 0.025f, 1.f);
         int y = (int)(bot - u * bot);
         int x = 160 + (int)(sinf(k * 2.7f + t * 4.f + u * 6.f) * wO * 1.3f);
+        uint16_t spark = L.spark[k % 3];
         svPx(o, x, y, spark); svPx(o, x + 1, y, spark); svPx(o, x, y + 1, spark);
     }
 }
@@ -73,29 +85,27 @@ static void visitFrame(float dt) {
     }
     if (sea::cardKind() != sea::CARD_NONE) return;            // a card has the overlay
     bool draw = s_recall != RC_NONE || s_toastT > 0.f || s_arriveT > 0.f;
-    if (!draw) { if (s_ovDirty) { core::overlayClear(); core::overlayEnable(false); s_ovDirty = false; } return; }
+    bool pit = sea::cockpitOn();                              // (the overlay is put back each frame by cockpitFrame: draw, marked)
+    if (!draw) return;
     uint16_t* o = core::overlayBuffer();
     if (!o) return;
-    core::overlayClear();
-    s_ovDirty = true;
     if (s_arriveT > 0.f) {
         float k = s_arriveT / 1.6f;
         plumBeam(o, k, s_arriveT, 240);
-        if (k > 0.75f) for (int y = 0; y < 240; y += 2) for (int x = (y >> 1) & 1; x < 320; x += 2)
-            if (((x * 7 + y * 13) & 15) < (int)((k - 0.75f) / 0.25f * 15.f)) { svPx(o, x, y, core::rgb565(150, 60, 140)); svPx(o, x + 1, y, core::rgb565(150, 60, 140)); }
+        float wash = (k - 0.45f) / 0.55f;                       // out of the white the ride down ended in
+        if (wash > 0.f) vDissolve(wash, wash > 0.7f ? core::rgb565(240, 255, 252) : core::beamLook(true).wash);
     }
     if (s_recall != RC_NONE) {
         float w = s_recall == RC_BEAM ? fminf(1.f, s_recallT / 0.5f) : 1.f + s_recallT * 4.f;
         plumBeam(o, w, s_recallT, 240);
         if (s_recall == RC_FADE) {
             float k = s_recallT / RFADE_TIME;
-            for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++)
-                if (((x * 7 + y * 13) & 15) < (int)(k * 16.f)) svPx(o, x, y, k > 0.8f ? core::rgb565(255, 255, 255) : core::rgb565(150, 60, 140));
-        } else core::uiText(o, 320, 240, 160 - core::uiTextWidth("RECALLING THE SUB", 2) / 2, 44, "RECALLING THE SUB", core::rgb565(160, 245, 255), 2);
+            vDissolve(k, k > 0.8f ? core::rgb565(240, 255, 252) : core::beamLook(true).wash);   // into the white the ride up starts in
+        } else vText(o, 160 - core::uiTextWidth("RECALLING THE SUB", 2) / 2, 44, "RECALLING THE SUB", core::rgb565(160, 245, 255), 2);
     }
     if (s_toastT > 0.f && s_recall == RC_NONE) {
-        if (s_toast[0][0]) core::uiText(o, 320, 240, 160 - core::uiTextWidth(s_toast[0], 2) / 2, 18, s_toast[0], core::rgb565(230, 240, 255), 2);
-        if (s_toast[1][0]) core::uiText(o, 320, 240, 160 - core::uiTextWidth(s_toast[1], 1) / 2, 200, s_toast[1], core::rgb565(255, 196, 90), 1);
+        if (s_toast[0][0]) vText(o, 160 - core::uiTextWidth(s_toast[0], 2) / 2, pit ? 40 : 18, s_toast[0], core::rgb565(230, 240, 255), 2);
+        if (s_toast[1][0]) vText(o, 160 - core::uiTextWidth(s_toast[1], 1) / 2, pit ? 132 : 200, s_toast[1], core::rgb565(255, 196, 90), 1);   // (above the dash)
     }
-    core::overlayEnable(true);
+
 }

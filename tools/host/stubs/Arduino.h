@@ -12,5 +12,5 @@ uint32_t micros();
 void delay(uint32_t ms);
 uint32_t esp_random();
 inline void *ps_calloc(size_t n, size_t sz) { return calloc(n, sz); }
-struct EspClass { uint64_t getEfuseMac() { return 0x1234567890ABull; } };
+struct EspClass { uint64_t getEfuseMac() { const char *e = getenv("SM_DEVICE"); return 0x1234567890ABull + (e ? (uint64_t)atoi(e) << 24 : 0); } };   // (two-device tests: each its own callsign)
 extern EspClass ESP;

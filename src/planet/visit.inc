@@ -18,13 +18,20 @@ static int s_scannedN = 0;
 static char s_toast[2][44];
 static float s_toastT = 0.f;
 static bool s_ovDirty = false;            // the overlay carries something this visit drew
+static bool s_ovClean = false;
+static int s_bx0 = 320, s_by0 = 240, s_bx1 = -1, s_by1 = -1;   // what's on the overlay now (see ovMark)            // ...or nothing at all (cleared by box: no full clear needed)
 
 static const float SCAN_TIME = 1.1f;
+// the surface duo (duo.inc, after this file)
+static void duoScanned(uint32_t speciesKey, const char* name);
+static bool duoWantsOverlay();
+static void duoOverlay(uint16_t* o);
 static const float CALL_TIME = 2.6f, BEAM_TIME = 1.7f, FADE_TIME = 0.8f;
 
 static void leaveReset() {
-    s_visit = true; s_leave = LV_NONE; s_leaveT = 0.f; s_arriveT = 1.4f;
-    s_scanI = -1; s_scanT = 0.f; s_scannedN = 0; s_toastT = 0.f; s_ovDirty = false;
+    s_visit = true; s_leave = LV_NONE; s_leaveT = 0.f; s_arriveT = 1.6f;
+    s_scanI = -1; s_scanT = 0.f; s_scannedN = 0; s_toastT = 0.f; s_ovDirty = false; s_ovClean = false;
+    s_bx0 = 320; s_by0 = 240; s_bx1 = -1; s_by1 = -1;
     memset(&core::g_ticket.haul, 0, sizeof(core::g_ticket.haul));
     mp::renderSetCritterScale(core::g_ticket.recipe.creatureScale > 0.f ? core::g_ticket.recipe.creatureScale : 1.f);
     core::SkyClock sc = {core::g_ticket.recipe.dayOffset, 0.0004f, core::g_ticket.recipe.sunPeak, core::g_ticket.recipe.daySpeed / 600.f};
@@ -99,6 +106,7 @@ static void scanTick(float dt) {
     uint8_t k = c.kind < 9 ? c.kind : 0;
     core::g_ticket.haul.scans++;
     logCatch(0x5C40u + k * 16u + c.variant, (uint16_t)(k == mp::CR_DEER ? 60 : 35), critterName(k), false, false);
+    duoScanned(0x5C40u + k * 16u + c.variant, critterName(k));
     hx::confirmMute(false);
     s_scanI = -1;
 }
@@ -115,7 +123,25 @@ static void callShip() {
 }
 
 // ---- drawing into the overlay (plain RGB565, 0 = transparent) ----
-static inline void ovPx(uint16_t* o, int x, int y, uint16_t c) { if ((unsigned)x < 320u && (unsigned)y < 240u) o[y * 320 + x] = c ? c : 0x0821; }
+// What's on the overlay: a box, so a frame clears (and the screen core composites) only that, not the whole 150 KB.
+static inline void ovMark(int x0, int y0, int x1, int y1) {
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > 319) x1 = 319; if (y1 > 239) y1 = 239;
+    if (x0 < s_bx0) s_bx0 = x0; if (y0 < s_by0) s_by0 = y0; if (x1 > s_bx1) s_bx1 = x1; if (y1 > s_by1) s_by1 = y1;
+}
+static void ovClearBox(uint16_t* o) {
+    if (s_bx1 >= s_bx0) for (int y = s_by0; y <= s_by1; y++) memset(o + y * 320 + s_bx0, 0, (size_t)(s_bx1 - s_bx0 + 1) * 2);
+    s_bx0 = 320; s_by0 = 240; s_bx1 = -1; s_by1 = -1;
+}
+static inline void ovPx(uint16_t* o, int x, int y, uint16_t c) {
+    if ((unsigned)x >= 320u || (unsigned)y >= 240u) return;
+    o[y * 320 + x] = c ? c : 0x0821;
+    if (x < s_bx0) s_bx0 = x; if (x > s_bx1) s_bx1 = x; if (y < s_by0) s_by0 = y; if (y > s_by1) s_by1 = y;
+}
+static void ovText(uint16_t* o, int x, int y, const char* s, uint16_t c, int size) {
+    core::uiText(o, 320, 240, x, y, s, c, size);
+    ovMark(x - 1, y - 1, x + core::uiTextWidth(s, size) + 1, y + 8 * size + 1);
+}
+static void ovDissolve(float k, uint16_t c) { core::overlayDissolve(k, c); if (k > 0.f) ovMark(0, 0, 319, 239); }
 static void ovRect(uint16_t* o, int x, int y, int w, int h, uint16_t c) { for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) ovPx(o, x + i, y + j, c); }
 static void ovShip(uint16_t* o, int cx, int cy, int wpx) {
     const core::Sprite& s = core::g_ticket.ship;
@@ -126,6 +152,7 @@ static void ovShip(uint16_t* o, int cx, int cy, int wpx) {
         if (c) ovPx(o, x0 + i, y0 + j, c);
     }
 }
+static void ovPlot(int x, int y, uint16_t c, void* ctx) { ovPx((uint16_t*)ctx, x, y, c); }
 static void ovBeam(uint16_t* o, int cx, int top, int bot, float w, float t, bool up) {
     const uint16_t outer = core::rgb565(0, 115, 115), inner = core::rgb565(90, 230, 220);
     int wO = (int)(10 * w), wI = (int)(4 * w);
@@ -140,11 +167,24 @@ static void ovBeam(uint16_t* o, int cx, int top, int bot, float w, float t, bool
         int x = cx + (int)(sinf(k * 2.3f + t * 6.f) * wO * 1.1f);
         ovPx(o, x, y, core::rgb565(220, 255, 250));
     }
+    core::plasmaArcs(cx, top, bot, wO, t, 0x7EA1u, 4, w > 1.2f ? 1.4f : 1.f, ovPlot, o);   // and it crackles green
 }
 
 // Each frame of a visit: the scanner, the toast, leaving; returns true if it drew into the overlay.
 static void visitFrame(float dt) {
-    if (!s_visit) return;
+    bool torch = mp::renderTorchOn();
+    if (!s_visit) {                                             // (no visit: only the flashlight uses the overlay)
+        if (mp::fishingView().state == mp::FS_LANDED) return;
+        uint16_t* o = core::overlayBuffer();
+        if (!o) return;
+        if (s_ovDirty || s_ovClean) ovClearBox(o);
+        if (!torch) { if (s_ovDirty) core::overlayEnable(false); s_ovDirty = false; s_ovClean = true; return; }
+        int x0, y0, x1, y1; mp::renderTorch(o, x0, y0, x1, y1);
+        if (x1 >= x0) ovMark(x0, y0, x1, y1);
+        s_ovDirty = true; s_ovClean = false;
+        if (s_bx1 >= s_bx0) core::overlayEnableRows(s_by0, s_by1); else core::overlayEnable(false);
+        return;
+    }
     if (M5.BtnA.wasHold()) callShip();
     scanTick(dt);
     if (s_toastT > 0.f) s_toastT -= dt;
@@ -156,20 +196,23 @@ static void visitFrame(float dt) {
         else if (s_leave == LV_FADE && s_leaveT > FADE_TIME) { s_leave = LV_GONE; core::worldGo(core::W_SPACE); }
         if (s_leave == LV_BEAM) hx::hum(hx::HUM_BEAM, 0.3f, 6.f, 0.2f);
     }
-    bool draw = s_leave != LV_NONE || s_scanI >= 0 || s_toastT > 0.f || s_arriveT > 0.f;
+    bool draw = torch || s_leave != LV_NONE || s_scanI >= 0 || s_toastT > 0.f || s_arriveT > 0.f || duoWantsOverlay();
     bool trophyUp = mp::fishingView().state == mp::FS_LANDED;
     if (trophyUp) return;                                       // the trophy card has the overlay
-    if (!draw) { if (s_ovDirty) { core::overlayClear(); core::overlayEnable(false); s_ovDirty = false; } return; }
+    if (!draw) { if (s_ovDirty) { if (uint16_t* o = core::overlayBuffer()) ovClearBox(o); core::overlayEnable(false); s_ovDirty = false; s_ovClean = true; } return; }
     uint16_t* o = core::overlayBuffer();
     if (!o) return;
-    core::overlayClear();
-    s_ovDirty = true;
+    if (s_ovDirty || s_ovClean) ovClearBox(o);
+    else { core::overlayClear(); s_bx0 = 320; s_by0 = 240; s_bx1 = -1; s_by1 = -1; }   // (the trophy card may have left something)
+    s_ovDirty = true; s_ovClean = false;
+    if (torch) { int x0, y0, x1, y1; mp::renderTorch(o, x0, y0, x1, y1); if (x1 >= x0) ovMark(x0, y0, x1, y1); }   // my flashlight's light
+    duoOverlay(o);                                              // the other pilot, under everything else here
     // the beam you came down in, fading off the glass
     if (s_arriveT > 0.f) {
-        float k = s_arriveT / 1.4f;
+        float k = s_arriveT / 1.6f;
         ovBeam(o, 160, 0, (int)(240 * (0.4f + 0.6f * k)), k, s_arriveT, false);
-        if (k > 0.7f) for (int y = 0; y < 240; y += 2) for (int x = (y >> 1) & 1; x < 320; x += 2)
-            if (((x * 7 + y * 13) & 15) < (int)((k - 0.7f) / 0.3f * 15.f)) { ovPx(o, x, y, core::rgb565(110, 235, 225)); ovPx(o, x + 1, y, core::rgb565(110, 235, 225)); }
+        float wash = (k - 0.45f) / 0.55f;                       // out of the white the ride down ended in
+        if (wash > 0.f) ovDissolve(wash, wash > 0.7f ? core::rgb565(240, 255, 252) : core::rgb565(110, 235, 225));
     }
     // the scanner's brackets close on the creature
     if (s_scanI >= 0) {
@@ -199,13 +242,12 @@ static void visitFrame(float dt) {
         ovShip(o, shipX, shipY, 168);   // big in the sky: your ship, come down for you
         if (s_leave == LV_FADE) {
             float k = s_leaveT / FADE_TIME;
-            for (int y = 0; y < 240; y++) for (int x = 0; x < 320; x++)
-                if (((x * 7 + y * 13) & 15) < (int)(k * 16.f)) ovPx(o, x, y, k > 0.8f ? core::rgb565(255, 255, 255) : core::rgb565(110, 235, 225));
+            ovDissolve(k, k > 0.8f ? core::rgb565(240, 255, 252) : core::rgb565(110, 235, 225));   // into the white the ride up starts in
         }
     }
     if (s_toastT > 0.f && s_leave < LV_FADE) {
-        core::uiText(o, 320, 240, 160 - core::uiTextWidth(s_toast[0], 2) / 2, 18, s_toast[0], core::rgb565(230, 240, 255), 2);
-        if (s_toast[1][0]) core::uiText(o, 320, 240, 160 - core::uiTextWidth(s_toast[1], 1) / 2, 38, s_toast[1], core::rgb565(150, 235, 220), 1);
+        ovText(o, 160 - core::uiTextWidth(s_toast[0], 2) / 2, 34, s_toast[0], core::rgb565(230, 240, 255), 2);   // (below the compass)
+        if (s_toast[1][0]) ovText(o, 160 - core::uiTextWidth(s_toast[1], 1) / 2, 54, s_toast[1], core::rgb565(150, 235, 220), 1);
     }
-    core::overlayEnable(true);
+    if (s_bx1 >= s_bx0) core::overlayEnableRows(s_by0, s_by1); else core::overlayEnable(false);
 }

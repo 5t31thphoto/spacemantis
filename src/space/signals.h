@@ -15,7 +15,7 @@ enum Role : uint8_t { ROLE_NONE = 0, ROLE_ANCHOR, ROLE_GUEST };
 
 struct RemoteState {   // the other pilot, as last heard
   float p[3], v[3], f[3], u[3];
-  uint8_t ship, flags;            // flags: 1 firing, 2 cloaked, 4 it (tag)
+  uint8_t ship, flags;            // flags: 1 firing, 2 cloaked, 4 it (tag), 8 away (beaming down, on a world, or beaming back up)
   uint32_t atMs;
   bool fresh;
 };
@@ -52,5 +52,8 @@ bool takeRemove(uint16_t &id);
 bool takeKill(uint16_t &id);
 bool takeBye();
 uint32_t msSinceHeard();
+// the worlds below (a planet's surface, a sea): their own small messages, carried for them (core/duo.h)
+void sendWorld(uint8_t kind, const void *p, int n);
+int takeWorld(uint8_t &kind, void *out, int max);
 
 }  // namespace net

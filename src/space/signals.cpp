@@ -1,12 +1,13 @@
 #include "signals.h"
+#include "../core/mem.h"
 #include "sig_transport.h"
 #include <Arduino.h>
 #include <string.h>
 
 namespace net {
 namespace {
-const uint8_t MAGIC0 = 'S', MAGIC1 = 'M', VERSION = 1;
-enum PType : uint8_t { P_HELLO = 1, P_STATE, P_CHAT, P_TAG, P_SPAWN, P_NPC, P_REMOVE, P_KILL, P_ARRIVED, P_BYE };
+const uint8_t MAGIC0 = 'S', MAGIC1 = 'M', VERSION = 2;   // 2: removes and kills ride in batches; the shared sky has a world
+enum PType : uint8_t { P_HELLO = 1, P_STATE, P_CHAT, P_TAG, P_SPAWN, P_NPC, P_REMOVE, P_KILL, P_ARRIVED, P_BYE, P_WORLD };
 
 Phase s_phase = PH_OFF;
 Role s_role = ROLE_NONE;
@@ -23,8 +24,16 @@ template <typename T, int N> struct Box { T q[N]; int h = 0, t = 0;
   void put(const T &v) { q[h] = v; h = (h + 1) % N; if (h == t) t = (t + 1) % N; }
   bool take(T &v) { if (h == t) return false; v = q[t]; t = (t + 1) % N; return true; } };
 struct Chat { char s[52]; };
-Box<Chat, 6> s_chat; Box<SpawnMsg, 8> s_spawn; Box<NpcMsg, 16> s_npc; Box<uint16_t, 16> s_remove, s_kill;
+Box<Chat, 6> s_chat; Box<SpawnMsg, 8> s_spawn; Box<NpcMsg, 16> s_npc; Box<uint16_t, 64> s_remove, s_kill;
+// outgoing removes and kills wait here and go once a frame, many to a packet: a sky cleared at once is one packet,
+// not fifteen (the radio's own inbox on the other device holds twelve)
+struct Batch { uint16_t id[64]; uint8_t n = 0; };
+Batch s_outRemove, s_outKill;
 int s_tags = 0; bool s_bye = false;
+// the worlds below: an inbox on the heap (PSRAM), made the first time one of their messages arrives
+struct WMsg { uint8_t kind, len; uint8_t d[242]; };
+constexpr int WBOX = 24;
+WMsg *s_world = nullptr; int s_wh = 0, s_wt = 0;
 
 uint32_t mix(uint32_t a, uint32_t b) { uint32_t h = a * 2654435761u ^ (b + 0x9E3779B9u + (a << 6) + (a >> 2)); h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12; return h ? h : 1; }
 bool macLess(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 6) < 0; }
@@ -76,6 +85,9 @@ void handle(const uint8_t *src, const uint8_t *b, int n) {
     s_peerNamedMe = memcmp(h.pairedTo, s_mac, 6) == 0;
     s_lastHeard = millis();
     if (s_phase == PH_SEEKING && s_peerNamedMe) s_phase = PH_READY;
+    // they're still beaconing, so they may never have heard us name them (we stopped once we reached the sky):
+    // answer, so a pilot who got there first can't leave the other one seeking forever
+    if ((s_phase == PH_IN_SKY || s_phase == PH_LOST) && millis() - s_lastBeacon > 300) { beacon(); s_lastBeacon = millis(); }
     return;
   }
   if (!s_havePeer || memcmp(src, s_peer, 6) != 0 || tag != s_tag) return;       // wrong sender or session
@@ -88,10 +100,20 @@ void handle(const uint8_t *src, const uint8_t *b, int n) {
     case P_TAG: if (pn >= 1) s_tags += p[0]; break;
     case P_SPAWN: if (pn >= (int)sizeof(SpawnMsg)) { SpawnMsg m; memcpy(&m, p, sizeof(m)); m.name[15] = 0; s_spawn.put(m); } break;
     case P_NPC: { int cnt = pn > 0 ? p[0] : 0; for (int i = 0; i < cnt && 1 + (i + 1) * (int)sizeof(NpcMsg) <= pn; i++) { NpcMsg m; memcpy(&m, p + 1 + i * sizeof(NpcMsg), sizeof(m)); s_npc.put(m); } break; }
-    case P_REMOVE: if (pn >= 2) { uint16_t id; memcpy(&id, p, 2); s_remove.put(id); } break;
-    case P_KILL: if (pn >= 2) { uint16_t id; memcpy(&id, p, 2); s_kill.put(id); } break;
+    case P_REMOVE: case P_KILL: {
+      int cnt = pn > 0 ? p[0] : 0;
+      for (int i = 0; i < cnt && 1 + (i + 1) * 2 <= pn; i++) { uint16_t id; memcpy(&id, p + 1 + i * 2, 2); (type == P_REMOVE ? s_remove : s_kill).put(id); }
+      break;
+    }
     case P_ARRIVED: if (pn >= 12) { memcpy(s_peerArrivePos, p, 12); s_peerArrived = true; } break;
     case P_BYE: s_bye = true; s_phase = PH_LOST; break;
+    case P_WORLD: {
+      if (pn < 1) break;
+      if (!s_world) { s_world = (WMsg *)core::memSlow(sizeof(WMsg) * WBOX); if (!s_world) break; }
+      WMsg &m = s_world[s_wh]; m.kind = p[0]; m.len = (uint8_t)(pn - 1 > 242 ? 242 : pn - 1); memcpy(m.d, p + 1, m.len);
+      s_wh = (s_wh + 1) % WBOX; if (s_wh == s_wt) s_wt = (s_wt + 1) % WBOX;   // full: the oldest goes (they all repeat)
+      break;
+    }
   }
 }
 }  // namespace
@@ -102,7 +124,7 @@ void commission(const char *callsign, uint8_t ship) {
   strncpy(s_call, callsign, 15); s_call[15] = 0; s_ship = ship;
   s_nonce = mix(micros(), (uint32_t)s_mac[5] << 8 | s_mac[4]) ^ millis();
   s_havePeer = s_peerNamedMe = s_peerArrived = false; s_role = ROLE_NONE; s_seed = s_tag = 0;
-  s_remote = RemoteState{}; s_tags = 0; s_bye = false;
+  s_remote = RemoteState{}; s_tags = 0; s_bye = false; s_wh = s_wt = 0;
   s_phase = PH_SEEKING; s_lastBeacon = 0; s_lastHeard = millis();
 }
 
@@ -112,6 +134,7 @@ void cancel() {
   tpEnd(); s_phase = PH_OFF; s_havePeer = false; s_role = ROLE_NONE;
 }
 
+static void flushBatch(Batch &b, uint8_t type);
 void poll() {
   if (s_phase == PH_OFF) return;
   uint8_t src[6], buf[250];
@@ -119,6 +142,7 @@ void poll() {
   uint32_t now = millis();
   if ((s_phase == PH_SEEKING || s_phase == PH_READY || s_phase == PH_TRAVEL) && now - s_lastBeacon > 400) { beacon(); s_lastBeacon = now; }
   if (s_phase == PH_IN_SKY && s_havePeer && now - s_lastHeard > 8000) s_phase = PH_LOST;
+  if (s_phase == PH_IN_SKY && s_havePeer) { flushBatch(s_outRemove, P_REMOVE); flushBatch(s_outKill, P_KILL); }
 }
 
 Phase phase() { return s_phase; }
@@ -141,8 +165,26 @@ void sendNpcs(const NpcMsg *m, int n) {
   uint8_t b[1 + 8 * sizeof(NpcMsg)]; if (n > 8) n = 8; b[0] = (uint8_t)n; memcpy(b + 1, m, n * sizeof(NpcMsg));
   sendPeer(P_NPC, b, 1 + n * (int)sizeof(NpcMsg));
 }
-void sendRemove(uint16_t id) { sendPeer(P_REMOVE, &id, 2); }
-void sendKill(uint16_t id) { sendPeer(P_KILL, &id, 2); }
+static void flushBatch(Batch &b, uint8_t type) {
+  if (!b.n) return;
+  uint8_t buf[1 + 64 * 2]; buf[0] = b.n; memcpy(buf + 1, b.id, b.n * 2);
+  sendPeer(type, buf, 1 + b.n * 2);
+  b.n = 0;
+}
+static void batch(Batch &b, uint8_t type, uint16_t id) { if (b.n == 64) flushBatch(b, type); b.id[b.n++] = id; }
+void sendWorld(uint8_t kind, const void *p, int n) {
+  if (n < 0 || n > 241) return;
+  uint8_t b[242]; b[0] = kind; if (n) memcpy(b + 1, p, n);
+  sendPeer(P_WORLD, b, n + 1);
+}
+int takeWorld(uint8_t &kind, void *out, int max) {
+  if (!s_world || s_wh == s_wt) return 0;
+  WMsg &m = s_world[s_wt]; s_wt = (s_wt + 1) % WBOX;
+  int n = m.len < max ? m.len : max; kind = m.kind; memcpy(out, m.d, n);
+  return n > 0 ? n : -1;
+}
+void sendRemove(uint16_t id) { batch(s_outRemove, P_REMOVE, id); }
+void sendKill(uint16_t id) { batch(s_outKill, P_KILL, id); }
 void sendBye() { sendPeer(P_BYE, nullptr, 0); }
 
 const RemoteState &remote() { return s_remote; }

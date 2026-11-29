@@ -300,7 +300,7 @@ static void buildStepTables() {
 
 // A tiling net of light: cell edges of a 64x64 Voronoi, brightest where the cells meet.
 static void buildCaustics() {
-    if (!s_ct) s_ct = (uint8_t*)core::memFast(64 * 64);
+    core::worldArray(s_ct, 64 * 64, true);
     if (!s_ct) return;
     float px[18], py[18];
     for (int i = 0; i < 18; i++) { uint32_t h = hash32(0xCA057u + i * 7919u); px[i] = (h & 1023) / 1024.f * 64.f; py[i] = ((h >> 10) & 1023) / 1024.f * 64.f; }
@@ -654,6 +654,44 @@ static void drawLampCone() {
     }
 }
 
+// ---------------- the other pilot's sub: its floodlights and its bubbles ----------------
+MateView s_mate{};
+static inline int imin(int a, int b) { return a < b ? a : b; }
+static inline int imax(int a, int b) { return a > b ? a : b; }
+static inline float zdist(uint8_t c) { if (c >= 255) return 1e9f; float r = c * (1.f / 22.f); return r * r; }
+static void drawMate() {
+    const MateView& m = s_mate;
+    if (!m.on || !zb) return;
+    float cy = cosf(m.yaw), sy = sinf(m.yaw), cp = cosf(m.pitch), sp = sinf(m.pitch);
+    float dark = 1.f - g_scene.light * 0.35f;
+    if (!m.lamp) return;
+    // Cheap: wedges of lit water along the beams (the colour ramps stepped toward the light, as the sun's shafts do),
+    // one from the lamps on top (the two floods and the periscope lens), a weaker, wider one from the canopy; and a
+    // pool of light where the main beam meets the seabed (found by stepping along it). One test per pixel, no slices.
+    float ux = -cy * sp, uy = -sy * sp, uz = cp;                               // their up
+    float nx = m.x + cy * cp * 1.1f + ux * 1.4f, ny = m.y + sy * cp * 1.1f + uy * 1.4f, nz = m.z + sp * 1.1f + uz * 1.4f;   // the lamps
+    float bp = m.pitch - 0.42f, bc = cosf(bp);                               // (aimed down a little, at the seabed ahead)
+    float fx = cy * bc, fy = sy * bc, fz = sinf(bp);
+    float len = 20.f; bool pool = false;
+    for (float t = 1.25f; t <= 20.f; t += 1.25f)
+        if (nz + fz * t <= terrainFloor(nx + fx * t, ny + fy * t) + 0.2f) { len = t; pool = true; break; }
+    // (the beams themselves are drawn from the lamps on their sprite: sea/duo.inc)
+    float hx, hy, hf;
+    if (pool && proj(nx + fx * len, ny + fy * len, nz + fz * len, hx, hy, hf)) {   // the pool
+        float r = (0.35f + 0.3f * len) * F / hf, ry = r * 0.55f;
+        int x0 = imax(0, (int)(hx - r)), x1 = imin(W - 1, (int)(hx + r)), y0 = imax(0, (int)(hy - ry)), y1 = imin(H - 1, (int)(hy + ry));
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                float dx = (x - hx) / r, dy = (y - hy) / ry, d2 = dx * dx + dy * dy;
+                if (d2 >= 1.f) continue;
+                uint8_t& p = fb[y * W + x];
+                if (s_emis[p] || fabsf(zdist(zb[y * W + x]) - hf) > 2.5f) continue;   // (only what's there, not what's in front)
+                int k = (int)((1.f - d2 * d2) * 5.f * dark * (1.f - len / 30.f) + dith(x, y));
+                for (int j = 0; j < k && j < 4; j++) p = s_up[p];
+            }
+    }
+}
+
 // ---------------- sonar ----------------
 static void drawSonar() {
     const Scene& sc = g_scene;
@@ -729,7 +767,8 @@ static void drawHud() {
     const Scene& sc = g_scene;
     const HudInfo& hd = g_hud;
     char b[32];
-    // depth, and how far the seabed is below you
+    // depth, and how far the seabed is below you (in the cockpit view: on the dash)
+    if (!hd.cockpit) {
     snprintf(b, sizeof b, "%dM", (int)(sc.depth + 0.5f));
     text(3, 3, b, R_HUD + (sc.depth > 200.f ? HU_AMBER : HU_BTEAL));
     if (sc.altitude < 60.f) { snprintf(b, sizeof b, "FLOOR %dM", (int)(sc.altitude + 0.5f)); text(3, 10, b, R_HUD + (sc.altitude < 3.f ? HU_AMBER : HU_TEAL)); }
@@ -749,6 +788,18 @@ static void drawHud() {
             else { hudPut(x, 5, R_HUD + HU_TEAL); hudPut(x, 6, R_HUD + HU_TEAL); }
         }
         hudPut(cx, 8, R_HUD + HU_WHITE); hudPut(cx - 1, 9, R_HUD + HU_WHITE); hudPut(cx + 1, 9, R_HUD + HU_WHITE);
+        if (hd.mate) {   // the other pilot's sub (the ocean duo): a diamond on the tape, or an arrow at its end
+            float r = core::wrapPi(hd.mateBearing - g_yaw);
+            bool on = fabsf(r) <= 1.2f;
+            int x = on ? cx + (int)lroundf(r * 33.3f) : (r < 0 ? cx - 44 : cx + 44);
+            int big = hd.matePulse > 0.f && ((int)(hd.matePulse * 8.f) & 1) ? 1 : 0;
+            uint8_t c = R_HUD + HU_AMBER;
+            if (on) { for (int yy = -2 - big; yy <= 2 + big; yy++) { int ww = 2 + big - abs(yy); for (int xx = -ww; xx <= ww; xx++) hudPut(x + xx, 5 + yy, c); } }
+            else { int d = r < 0 ? -1 : 1; for (int yy = -2 - big; yy <= 2 + big; yy++) for (int xx = 0; xx <= 2 + big - abs(yy); xx++) hudPut(x + d * xx, 5 + yy, c); }
+            snprintf(b, sizeof b, "%d", (int)(hd.mateDist + 0.5f));
+            text(x - textW(b) / 2, 10, b, c);
+        }
+    }
     }
     // the reticle leans with the turn
     {
@@ -761,7 +812,7 @@ static void drawHud() {
         if (ly > 14 && ly < H - 14) { for (int k = 10; k < 16; k++) { hudPut(W / 2 - k, ly, R_HUD + HU_DTEAL); hudPut(W / 2 + k, ly, R_HUD + HU_DTEAL); } }
     }
     // the throttle slider, right edge (SpaceMantis's): a detent at cruise
-    {
+    if (!hd.cockpit) {
         int x0 = W - 6, y0 = SLIDER_Y0 / 2, y1 = SLIDER_Y1 / 2;
         int ty = y1 - (int)(hd.throttle * (y1 - y0));
         for (int y = y0; y <= y1; y++) { hudPut(x0, y, R_HUD + HU_DTEAL); hudPut(x0 + 2, y, R_HUD + HU_DTEAL); }
@@ -773,7 +824,7 @@ static void drawHud() {
         snprintf(b, sizeof b, "%d", (int)(sc.speed * 1.944f + 0.5f));       // knots
         text(W - 4 - textW(b), y1 + 4, b, R_HUD + HU_TEAL);
     }
-    if (sc.lights) { text(3, H - 8, "*", R_HUD + HU_AMBER); }
+    if (sc.lights && !hd.cockpit) { text(3, H - 8, "*", R_HUD + HU_AMBER); }
     if (hd.scanT > 0.f) {                                                     // the scanner's brackets
         int x = hd.scanX / 2, y = hd.scanY / 2;
         float k = clampf(hd.scanT, 0.f, 1.f);
@@ -803,12 +854,12 @@ static void drawHud() {
 
 // ---------------- entry ----------------
 void renderInitImpl() {
-    if (!zb) zb = (uint8_t*)core::memFast(W * H);
+    core::worldArray(zb, W * H, true);   // (the world's, like everything the sea builds)
     buildStepTables();
     buildCaustics();
     buildOcc();
     buildLUTs();
-    if (!s_rayT) s_rayT = (uint8_t*)core::memSlow(RAY_NB * RAY_NR);
+    core::worldArray(s_rayT, RAY_NB * RAY_NR, false);
     core::frameInit();
     propsInit();
 }
@@ -848,6 +899,7 @@ void renderFrameImpl(float x, float y, float z, float yaw, float pitch, float t)
     drawParticles();
     drawShafts();
     drawLampCone();
+    drawMate();
     drawSonar();
     drawHud();
 }
@@ -866,6 +918,22 @@ bool renderProject(float wx, float wy, float wz, int& px, int& py, float& dist) 
     return px >= -40 && px < 360 && py >= -40 && py < 280;
 }
 float renderFov() { return FOV; }
+void renderDitherOrigin(int& pan, int& hor) { pan = g_pan; hor = g_hor; }   // (the frame's dither is pinned to the world by these)
+bool renderProjectF(float wx, float wy, float wz, float& px, float& py) {   // (no screen bounds: for directions)
+    float sx, sy, f;
+    if (!proj(wx, wy, wz, sx, sy, f)) return false;
+    px = sx * 2.f; py = sy * 2.f; return true;
+}
+// the ocean duo: is a point dist metres away visible at panel pixel (px, py), or is something nearer there?
+void renderSetMate(const MateView& m) { rr::s_mate = m; }
+float renderFogAt(float dist, float& r, float& g, float& b) { r = s_fog.r; g = s_fog.g; b = s_fog.b; return fogOf(dist); }
+const uint8_t* renderDepth() { return zb; }
+uint8_t renderDepthCode(float dist) { return zcode(dist); }
+bool renderDepthClear(int px, int py, float dist) {
+    int x = px >> 1, y = py >> 1;
+    if (!zb || (unsigned)x >= (unsigned)W || (unsigned)y >= (unsigned)H) return true;
+    return zb[y * W + x] >= zcode(dist);
+}
 void renderRam() { core::worldArray(s_fogLUT, 257, true); core::worldArray(s_deepLUT, 257, true); core::worldArray(s_rootLUT, 257, true); core::worldArray(s_occ, 256, true); }
 
 }

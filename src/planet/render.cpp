@@ -11,6 +11,7 @@
 #include "audio.h"
 #include "journey.h"
 #include "../core/mem.h"
+#include "../core/font.h"
 #include "creatures.h"
 #include "fishing.h"
 #include "bugs.h"
@@ -60,15 +61,7 @@ using core::BAYER;
 using core::C3;
 
 // Big scratch buffers live on the heap (internal RAM first, PSRAM if needed) to keep .bss small.
-static void* allocScratch(size_t bytes) {
-#ifdef HOST
-    void* p = calloc(1, bytes);
-#else
-    void* p = heap_caps_calloc(1, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!p) p = heap_caps_calloc(1, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#endif
-    return p;
-}
+static void* allocScratch(void** slot, size_t bytes) { return core::worldAlloc(slot, bytes, true); }   // internal first; given back when the world is left
 
 // The view scrolls in whole pixels (g_pan = yaw on the pixel grid). Every dither and noise pattern is
 // keyed to world columns (x + g_pan), so patterns travel with the scenery instead of crawling over it.
@@ -659,7 +652,7 @@ static void drawClouds() {
     const float centre = CR * (0.42f + 0.2f * sc.storm);
     static float* dens = nullptr;                                  // CW x (CR + 2), on the heap
     static float prox[CW];
-    if (!dens) dens = (float*)allocScratch(sizeof(float) * CW * (CR + 2));
+    if (!dens) allocScratch((void**)&dens, sizeof(float) * CW * (CR + 2));
     if (!dens) return;
     auto DN = [&](int cx, int cyp1) -> float& { return dens[cx * (CR + 2) + cyp1]; };
     const int wx0 = g_pan - W / 2;
@@ -682,7 +675,7 @@ static void drawClouds() {
     struct RowL { int iy; float ty; };
     struct CloudLUT { ColL col[W]; RowL rowC[CR * 2], rowD[CR * 2], rowU[CR * 2]; float cellMax[CW * (CR + 2)]; };
     static CloudLUT* lut = nullptr;                                // runtime buffer (internal RAM): too big for static RAM
-    if (!lut) lut = (CloudLUT*)allocScratch(sizeof(CloudLUT));
+    if (!lut) allocScratch((void**)&lut, sizeof(CloudLUT));
     if (!lut) return;
     ColL* col = lut->col; RowL* rowC = lut->rowC; RowL* rowD = lut->rowD; RowL* rowU = lut->rowU; float* cellMax = lut->cellMax;
     for (int x = 0; x < W; x++) {
@@ -814,7 +807,7 @@ static void drawMist(int y0, int y1) {
 static constexpr int GT_W = 130, GT_H = 48;
 static int8_t* g_grassTex = nullptr;                   // [2][GT_H][GT_W], internal RAM (read per ground pixel)
 static void buildGrassTex() {
-    g_grassTex = (int8_t*)core::memFast(2 * GT_W * GT_H);
+    core::worldArray(g_grassTex, 2 * GT_W * GT_H, true);   // (the world's: given back when it's left, rebuilt next visit)
     if (!g_grassTex) return;
     uint32_t r = 0x6A55u;
     auto rnd = [&]() { r = r * 1664525u + 1013904223u; return (r >> 8) * (1.f / 16777216.f); };
@@ -874,7 +867,7 @@ static void drawGround() {
     static GCell* gcache = nullptr;
     static int gcPan = 0x7FFFFFFF; static float gcDist = -1.f; static bool gcCanopy = false; static uint32_t gcGen = 0, gcSeed = 0;
     const int GCW = W / 2, GCH = (H - HOR + 1) / 2;
-    if (!gcache) gcache = (GCell*)allocScratch(sizeof(GCell) * GCW * GCH);
+    if (!gcache) { allocScratch((void**)&gcache, sizeof(GCell) * GCW * GCH); gcPan = 0x7FFFFFFF; }   // (fresh: nothing to reuse)
     const float canopyNow = clampf((g_scene.forestNear - 0.3f) * 2.5f, 0.f, 1.f);
     const bool reuse = gcache && !g_noGroundCache && gcPan == g_pan && gcDist == g_dist && gcCanopy == (canopyNow > 0.f) && gcGen == journeyGeneration() && gcSeed == worldSeed();
     for (int by = HOR; by < H; by += 2) {
@@ -2822,6 +2815,58 @@ static uint16_t s_order[FIELD_N];
 static float*   s_range = nullptr;            // FIELD_N (heap)
 static bool     s_orderInit = false;
 
+// ---------------- the other pilot (the surface duo) ----------------
+// Their card is drawn later, on the full-resolution overlay, in their own colours. Here, at their place in the
+// far-to-near order, the frame under them is noted; right after the objects, every pixel something nearer has
+// painted since is masked out: trees and deer in front of them hide them.
+static struct { bool on; float x, y; } g_pt = {false, 0.f, 0.f};
+static struct { bool vis; int x0, y0, w, h, fx, fy; float tall; } g_ps = {false, 0, 0, 0, 0, 0, 0, 0.f};
+static uint8_t* g_ptSnap = nullptr;          // (the world's)
+static uint8_t* g_ptMask = nullptr;
+static constexpr int PT_MAXW = 100, PT_MAXH = 120;
+void renderSetPartner(bool on, float x, float y) { g_pt.on = on; g_pt.x = x; g_pt.y = y; }
+static void partnerSlot() {
+    g_ps.vis = false;
+    if (!g_pt.on) return;
+    if (!g_ptSnap) core::worldArray(g_ptSnap, PT_MAXW * PT_MAXH, false);
+    if (!g_ptMask) core::worldArray(g_ptMask, PT_MAXW * PT_MAXH, false);
+    if (!g_ptSnap || !g_ptMask) return;
+    float dx = g_pt.x - g_camX, dy = g_pt.y - g_camY, rng = sqrtf(dx * dx + dy * dy);
+    float rel = wrapPi(atan2f(dy, dx) - g_yaw);
+    if (rng < 0.7f) rng = 0.7f;
+    if (fabsf(rel) > FOV * 0.5f + 0.2f) return;
+    float tall = fminf(1.75f * PXR / rng, (float)PT_MAXH);   // a mantis in a suit: about as tall as you
+    int h = (int)lroundf(tall);
+    if (h < 3) return;
+    if (h > PT_MAXH) h = PT_MAXH;
+    int w = (int)(h * 0.8f) + 2;
+    if (w > PT_MAXW) w = PT_MAXW;
+    int fx = (int)floorf(W * 0.5f + rel * PXR + 0.5f), fy = (int)floorf(HOR + ZK / rng + 0.5f);
+    int x0 = fx - w / 2, y0 = fy - h + 1;
+    for (int j = 0; j < h; j++) for (int i = 0; i < w; i++) {
+        int x = x0 + i, y = y0 + j;
+        g_ptSnap[j * PT_MAXW + i] = (x >= 0 && x < W && y >= 0 && y < H) ? fb[y * W + x] : 0;
+    }
+    g_ps.vis = true; g_ps.x0 = x0; g_ps.y0 = y0; g_ps.w = w; g_ps.h = h; g_ps.fx = fx; g_ps.fy = fy; g_ps.tall = tall;
+}
+static void partnerMask() {
+    if (!g_ps.vis) return;
+    for (int j = 0; j < g_ps.h; j++) for (int i = 0; i < g_ps.w; i++) {
+        int x = g_ps.x0 + i, y = g_ps.y0 + j;
+        g_ptMask[j * PT_MAXW + i] = (x >= 0 && x < W && y >= 0 && y < H) && fb[y * W + x] == g_ptSnap[j * PT_MAXW + i];
+    }
+}
+bool renderPartnerShot(PartnerShot& s) {
+    if (!g_ps.vis) return false;
+    s.x0 = g_ps.x0; s.y0 = g_ps.y0; s.w = g_ps.w; s.h = g_ps.h; s.feetX = g_ps.fx; s.feetY = g_ps.fy; s.tall = g_ps.tall;
+    s.mask = g_ptMask; s.stride = PT_MAXW;
+    return true;
+}
+void renderCardTint(float rgb[3]) {   // white, lit as the creatures are lit right now
+    const uint8_t* p = core::palRGB + (R_ACCENT + A_WHITE) * 3;
+    for (int k = 0; k < 3; k++) rgb[k] = p[k] / 255.f;
+}
+
 static void drawObjects() {
     const FieldObj* objs = fieldObjects();
     const FieldCritter* crits = fieldCritters();
@@ -2836,6 +2881,9 @@ static void drawObjects() {
     }
     float critR2[CRIT_N];
     bool critDone[CRIT_N];
+    bool ptDone = !g_pt.on;
+    float ptR2 = (g_pt.x - g_camX) * (g_pt.x - g_camX) + (g_pt.y - g_camY) * (g_pt.y - g_camY);
+    g_ps.vis = false;
     for (int i = 0; i < CRIT_N; i++) {
         critDone[i] = !crits[i].on;
         float ex = crits[i].x - g_camX, ey = crits[i].y - g_camY;
@@ -2846,6 +2894,7 @@ static void drawObjects() {
         const FieldObj& o = objs[s_order[n]];
         float r2 = s_range[s_order[n]];
         for (int i = 0; i < CRIT_N; i++) if (!critDone[i] && critR2[i] >= r2) { g_alpha = 1.f; drawCritter(crits[i]); critDone[i] = true; }
+        if (!ptDone && ptR2 >= r2) { partnerSlot(); ptDone = true; }
         if (o.type == OBJ_NONE || o.wet) continue;
         float rng = sqrtf(r2);
         if (rng < 0.35f) continue;
@@ -2897,6 +2946,7 @@ static void drawObjects() {
         }
     }
     g_alpha = 1.f;
+    if (!ptDone) partnerSlot();
     for (int i = 0; i < CRIT_N; i++) if (!critDone[i]) drawCritter(crits[i]);
 }
 
@@ -2981,10 +3031,11 @@ void renderColoursReset() {
 float renderSkyKeyTime(int i) { return i >= 0 && i < NKEYS ? g_keys[i].t : 0.f; }
 
 void renderInit() {
+    g_pt.on = false; g_ps.vis = false;   // (a fresh visit: nobody here yet)
     buildGrassTex();
-    buildTufts();
+    if (kTufts) buildTufts();                    // (off: nothing built for them)
     creaturesBuiltIn(spriteColor, antlerColour);
-    if (!s_rayT) s_rayT = (uint8_t*)allocScratch(RAY_NB * RAY_NR);
+    if (!s_rayT) allocScratch((void**)&s_rayT, RAY_NB * RAY_NR);
     core::frameInit();
 }
 
@@ -3039,6 +3090,7 @@ void renderFrame(float yaw, float distance, float speed, float timeSec) {
     if (kTufts) drawTufts();
     drawMist(HOR, HOR + 10 + (int)(sc.fog * 14.f));
     drawObjects();
+    partnerMask();                         // (before the light, the rain and the flashlight touch the frame)
     cleanAndVeil();
     drawCrepuscular();
     drawFireflies();
@@ -3072,6 +3124,46 @@ void renderMuteIcon(bool muted, float alpha) {
 }
 
 static const uint8_t DIG3x5[10][5] = {{7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},{7,4,7,1,7},{7,4,7,5,7},{7,1,1,2,2},{7,5,7,5,7},{7,5,7,1,7}};
+static void drawNumber(int x0, int y0, int v, uint8_t col);
+// ---------------- the compass (the astronaut's kit; MantisPlanet's wanderer had only the sun and the moss) ----------------
+// A thin heading tape along the top edge, +-80 degrees around where you face; N / E / S / W ride it. The other pilot
+// (the surface duo) is a diamond on it with the metres to them; behind you, an arrow at the end of the tape.
+void renderCompass(float yaw, bool fr, float frBearing, float frDist, float pulse) {
+    static const uint8_t LET[4][5] = {{7, 4, 6, 4, 7} /*E*/, {7, 4, 7, 1, 7} /*S*/, {5, 5, 7, 7, 5} /*W*/, {5, 7, 7, 5, 5} /*N*/};
+    const int cx = W / 2, half = 34, y0 = 2;
+    const float span = 1.396f, k = half / span;           // +-80 degrees
+    const uint8_t ink = R_ACCENT + A_WHITE, shade = R_ACCENT + A_SIL, north = R_ACCENT + A_YEL_L, mate = R_ACCENT + A_PINK_L;
+    auto dot = [&](int x, int y, uint8_t c) { put(x + 1, y + 1, shade); put(x, y, c); };
+    for (int t = 0; t < 24; t++) {                          // a tick every 15 degrees; the cardinals get letters
+        float b = t * (kTau / 24.f);                       // bearing (0 = east, growing toward the south)
+        float r = wrapPi(b - yaw);
+        if (fabsf(r) > span) continue;
+        int x = cx + (int)lroundf(r * k);
+        if (t % 6 == 0) {
+            int li = t / 6;                                // 0 E, 1 S, 2 W, 3 N
+            uint8_t c = li == 3 ? north : ink;
+            for (int yy = 0; yy < 5; yy++) for (int xx = 0; xx < 3; xx++) if (LET[li][yy] & (4 >> xx)) dot(x - 1 + xx, y0 + yy, c);
+        } else dot(x, y0 + (t % 3 == 0 ? 2 : 3), ink);
+    }
+    dot(cx, y0 + 6, ink); dot(cx - 1, y0 + 7, ink); dot(cx + 1, y0 + 7, ink);   // where you face
+    if (!fr) return;
+    float r = wrapPi(frBearing - yaw);
+    bool on = fabsf(r) <= span;
+    int x = on ? cx + (int)lroundf(r * k) : (r < 0 ? cx - half - 5 : cx + half + 5);
+    int big = pulse > 0.f && ((int)(pulse * 8.f) & 1) ? 1 : 0;   // a gesture from them: it flashes
+    if (on) {
+        for (int yy = -2 - big; yy <= 2 + big; yy++) { int ww = 2 + big - abs(yy); for (int xx = -ww; xx <= ww; xx++) dot(x + xx, y0 + 2 + yy, mate); }
+    } else {
+        int d = r < 0 ? -1 : 1;                            // an arrow: turn this way
+        for (int yy = -2 - big; yy <= 2 + big; yy++) for (int xx = 0; xx <= 2 + big - abs(yy); xx++) dot(x + d * xx, y0 + 2 + yy, mate);
+    }
+    int m = (int)lroundf(frDist);
+    int digits = m >= 100 ? 3 : m >= 10 ? 2 : 1;
+    int nx = on ? x - digits * 2 : (r < 0 ? x - 2 : x - digits * 4 + 2);
+    drawNumber(nx + 1, y0 + 9, m, shade);
+    drawNumber(nx, y0 + 8, m, mate);
+}
+
 static void drawNumber(int x0, int y0, int v, uint8_t col) {
     char buf[6]; int n = 0;
     if (v < 0) v = 0;
@@ -3236,46 +3328,80 @@ float renderFov() { return FOV; }
 void renderSetAlign(bool on, float sum) { s_alignOn = on; s_alignSum = sum; }
 void renderSetFlashlight(bool on) { s_flashOn = on; }
 bool renderFlashlight() { return s_flashOn; }
-
-// A warm hand-light projected from the camera: a pool on the ground a few metres ahead, a softer cone above
-// it, falling off with distance. Inside it every surface keeps its own brightness and texture but is re-lit
-// in warm light (greens stay greenish, everything else goes amber); rain and snow sparkle as they cross it,
-static void drawFlashlight() {
-    if (!s_flashOn || !s_flashWarm) return;
+// ---------------- the flashlight: a torch held at eye height, cast into the world ----------------
+// Each frame pixel gets a depth: the ground's own (its row: ZK / rows below the horizon), and anything standing on
+// the ground (a trunk, a rock, a creature, grass) the depth of the ground just below it in its column, so a tree is
+// lit where the beam reaches it and the ground behind it isn't lit through it. Its height above the ground follows
+// from the row. The beam: a cone from the eye along the view, aimed a little down, bright in the middle and soft at
+// its edge, falling off with distance, lighting the ground at a slant and upright things face-on. The light adds to
+// each pixel's own colour (warm), on the overlay, so nothing turns into a flat ramp.
+static const float TORCH_PITCH = -0.22f, TORCH_IN = 0.985f, TORCH_OUT = 0.905f;   // (aim; cos of the hot middle ~10 deg, of the edge ~25)
+float renderTorchAt(float fx, float z, float h) {
+    if (!s_flashWarm || z <= 0.2f) return 0.f;
+    float a = (fx + 0.5f - W * 0.5f) / PXR, dy = h - 1.4f;
+    float lat = z * a, dist = sqrtf(z * z + lat * lat + dy * dy);
+    float c = (z * cosf(TORCH_PITCH) + dy * sinf(TORCH_PITCH)) / dist;
+    if (c <= TORCH_OUT) return 0.f;
+    float spot = c >= TORCH_IN ? 1.f : (c - TORCH_OUT) / (TORCH_IN - TORCH_OUT);
+    spot = spot * spot * (3.f - 2.f * spot);
+    float fall = 1.f / (1.f + dist * dist * (1.f / 20.f));
+    float face = h < 0.05f ? 0.35f + 0.65f * fminf(1.f, -dy / dist * 2.5f) : 1.f;   // (the ground at a slant)
+    return spot * fall * face * 2.4f;
+}
+uint16_t renderTorchColor(int r, int g, int b, float I) {
+    float k = fminf(I, 1.6f);
+    int R = (int)(r + r * k * 1.5f + 26.f * k), G = (int)(g + g * k * 1.3f + 20.f * k), B = (int)(b + b * k * 0.95f + 12.f * k);
+    return core::rgb565(R > 255 ? 255 : R, G > 255 ? 255 : G, B > 255 ? 255 : B);
+}
+bool renderTorchOn() { return s_flashWarm; }
+void renderTorch(uint16_t* o, int& bx0, int& by0, int& bx1, int& by1) {
+    bx0 = 320; by0 = 240; bx1 = -1; by1 = -1;
+    if (!s_flashWarm || !o) return;
     const uint8_t* pal = framePaletteRGB();
-    static uint8_t lum8[256]; static uint8_t green[256];
-    for (int i = 0; i < 256; i++) {
-        const uint8_t* c = pal + i * 3;
-        lum8[i] = (uint8_t)((c[0] * 77 + c[1] * 150 + c[2] * 29) >> 8);
-        green[i] = c[1] > c[0] + 8 && c[1] >= c[2];
+    int bob = core::frameBobPx;
+    for (int x = 0; x < W; x++) {
+        float z = 0.f; int run = 0;                          // the depth carried up the column (0: nothing near)
+        for (int y = H - 1; y >= 0; y--) {
+            uint8_t p = fb[y * W + x];
+            bool far = p < R_HILLS;                                  // sky, cloud, sun, mountains: far
+            bool ground = (p >= R_GROUND && p < R_GROUND + 16) || (isWaterI(p) && y > HOR);
+            float h;
+            if (ground && y > HOR) { z = ZK / (y - HOR + 0.5f); h = 0.f; run = 0; }
+            else if (far && y <= HOR + 1) { z = 0.f; continue; }
+            else if (z > 0.f) { h = 1.4f - (y - HOR + 0.5f) * z / PXR; if (++run > 140) { z = 0.f; continue; } }   // (standing on the ground below)
+            else continue;
+            float I = renderTorchAt((float)x, z, h);
+            if (I < 0.03f) continue;
+            const uint8_t* c = pal + p * 3;
+            uint16_t col = renderTorchColor(c[0], c[1], c[2], I);
+            int px0 = x * 2, py0 = y * 2 - bob;
+            bool solid = I >= 0.14f;
+            for (int sy = 0; sy < 2; sy++) for (int sx = 0; sx < 2; sx++) {
+                int PX = px0 + sx, PY = py0 + sy;
+                if ((unsigned)PY >= 240u) continue;
+                if (!solid && BAYER[((PY) & 3) * 4 + ((PX + 2 * g_pan) & 3)] >= (int)((I - 0.03f) / 0.11f * 16.f)) continue;   // (the soft edge: pinned to the world)
+                o[PY * 320 + PX] = col;
+                if (PX < bx0) bx0 = PX; if (PX > bx1) bx1 = PX; if (PY < by0) by0 = PY; if (PY > by1) by1 = PY;
+            }
+        }
     }
+}
+static void drawFlashlight() {            // the beam itself, seen in fog, rain and snow (what it lights: renderTorch)
+    if (!s_flashOn || !s_flashWarm) return;
     const Scene& sc = g_scene;
     const float haze = clampf(sc.fog + sc.rain * 0.8f + sc.storm * 0.5f, 0.f, 1.f);
+    if (haze <= 0.05f) return;
     const float cx = W * 0.5f, cy = HOR + 10.f, rx = 46.f, ry = 34.f;
     for (int y = (int)(cy - ry * 1.5f); y < H; y++) {
         if (y < 0) continue;
-        float att = 1.f;
-        if (y > HOR) { float z = ZK / (y - HOR + 0.5f); att = clampf(1.5f - z / 12.f, 0.35f, 1.f); }   // the ground: nearer is brighter
-        else att = 0.42f;                                                 // above the horizon it's mostly far away
         float vy = (y - cy) / ry;
         for (int x = 0; x < W; x++) {
-            float vx = (x - cx) / rx;
-            float d = vx * vx + vy * vy;
-            float core = d < 1.f ? (1.f - d) * (1.f - d) : 0.f;
-            float halo = d < 2.f ? (1.f - d / 2.f) * (1.f - d / 2.f) * 0.3f : 0.f;   // a soft spill around it
-            float Lt = fmaxf(core * 1.3f, halo) * att;
-            if (Lt < 0.06f) continue;
+            float vx = (x - cx) / rx, d = vx * vx + vy * vy;
+            float Lt = fmaxf(d < 1.f ? (1.f - d) * (1.f - d) * 1.3f : 0.f, d < 2.f ? (1.f - d / 2.f) * (1.f - d / 2.f) * 0.3f : 0.f) * 0.42f;
+            if (Lt < 0.02f) continue;
             uint8_t& p = fb[y * W + x];
-            if (p >= R_SUN && p < R_SUN + 16) continue;                 // the moon and stars stay as they are
             bool sky = p < R_CLOUD, cloudy = p >= R_CLOUD && p < R_SUN;
-            if (sky || (cloudy && y < HOR && p < R_CLOUD + 8)) {        // air: the beam itself shows in fog and rain
-                if (haze > 0.05f && dith(x, y) < Lt * 0.3f * haze) p = R_WATER + R_SUN + 8 + 3;
-                continue;
-            }
-            float l = lum8[p] / 255.f;
-            float nl = clampf(l * (1.f + 2.2f * Lt) + 0.3f * Lt + (cloudy ? 0.25f * Lt : 0.f), 0.f, 0.999f);   // rain and snow catch it brightly
-            uint8_t warm = (uint8_t)(R_WATER + R_SUN + (green[p] ? 0 : 8) + (int)(nl * 8.f));
-            if (Lt >= 0.32f || dith(x, y) < (Lt - 0.06f) / 0.26f) p = warm;   // a soft rim
+            if ((sky || (cloudy && y < HOR && p < R_CLOUD + 8)) && dith(x, y) < Lt * 0.3f * haze / 0.42f) p = R_WATER + R_SUN + 8 + 3;
         }
     }
 }

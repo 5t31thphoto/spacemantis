@@ -45,7 +45,7 @@ static const R4 CORAL_R  = {{230, 90, 120}, {250, 150, 70}, {150, 90, 210}, {250
 
 static void defineBiomes() {
     if (DEF) return;
-    DEF = (BiomeParams*)core::memFast(sizeof(BiomeParams) * B_ALL_N);
+    core::worldArray(DEF, B_ALL_N, true);   // (the world's: rebuilt every visit)
     if (!DEF) return;
     for (int i = 0; i < B_ALL_N; i++) {
         BiomeParams& b = DEF[i];
@@ -269,6 +269,20 @@ void journeyUpdate(float distance, float yaw, float moved, float depth) {
 
 static core::BiomeBlend<BiomeParams> s_blend;   // near a border, two biomes blended (core/route.h)
 static void memoReset() { s_blend.reset(); s_gen++; }
+// the ocean duo: the leader's route around where it is, and the follower taking it on (as on a planet)
+int journeyExport(int& cur, uint8_t* biome, int n) {
+    int base = s_route.cur - 4 < 0 ? 0 : s_route.cur - 4;
+    if (base + n > core::Route::MAXSEG) n = core::Route::MAXSEG - base;
+    for (int i = 0; i < n; i++) biome[i] = s_route.biome[base + i];
+    cur = s_route.cur;
+    return base;
+}
+void journeyMirror(int cur, int base, const uint8_t* biome, int n) {
+    bool changed = cur != s_route.cur;
+    for (int i = 0; i < n && base + i < core::Route::MAXSEG; i++) if (s_route.biome[base + i] != biome[i]) { s_route.biome[base + i] = biome[i]; changed = true; }
+    if (cur >= 0 && cur < core::Route::MAXSEG) s_route.cur = cur;
+    if (changed) { s_route.gen++; memoReset(); }
+}
 
 const BiomeParams& biomeAt(float D) {
     if (!DEF) defineBiomes();
@@ -293,7 +307,7 @@ static void tf3(float* c, const core::ColourTf& t) { t.apply(c); }
 void journeyRecipe(const core::Recipe* r) {
     if (!DEF) defineBiomes();
     if (!DEF) return;
-    if (!s_home) { s_home = (BiomeParams*)core::memSlow(sizeof(BiomeParams) * B_ALL_N); if (s_home) memcpy(s_home, DEF, sizeof(BiomeParams) * B_ALL_N); }
+    if (!s_home) { core::worldArray(s_home, B_ALL_N, false); if (s_home) memcpy(s_home, DEF, sizeof(BiomeParams) * B_ALL_N); }
     else memcpy(DEF, s_home, sizeof(BiomeParams) * B_ALL_N);
     s_biased = false;
     for (float& b : s_bias) b = 1.f;

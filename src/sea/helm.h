@@ -10,7 +10,7 @@
 //    top is flank speed.
 //  * Tap: scan whatever is under your finger. Long-press (still) anywhere: sound off / on.
 //  * A: sonar ping.  Hold A: the chart (where you are).
-//  * B: level off and re-centre the tilt pose.  Hold B: floodlights on / off.
+//  * B: level off and re-centre the tilt pose.  Hold B: the view (classic / cockpit).  Double-tap: floodlights.
 //  * C: throttle to cruise.  Hold C: the databank (everything you've scanned).
 
 namespace sea {

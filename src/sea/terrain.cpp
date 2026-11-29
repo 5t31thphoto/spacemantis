@@ -125,10 +125,14 @@ static uint8_t shadeFrom(float gx, float gy) {
     return (uint8_t)clampf(1.4f + d * 4.3f, 0.f, 7.f);         // diffuse light: walls stay readable, flats leave room for caustics
 }
 
+// Who's dreaming the seabed: you, or (the ocean duo, together) the leader: then the cells are what it dreams.
+static bool s_dreamOther = false; static float s_dx = 0.f, s_dy = 0.f, s_dD = 0.f;
+void terrainDreamer(bool other, float x, float y, float D) { s_dreamOther = other; s_dx = x; s_dy = y; s_dD = D; }
 static void dreamCell(int ix, int iy) {
     float x = ix * TG_CELL, y = iy * TG_CELL;
-    float r = sqrtf((x - s_px) * (x - s_px) + (y - s_py) * (y - s_py));
-    float D = s_D + r;
+    float cx = s_dreamOther ? s_dx : s_px, cy = s_dreamOther ? s_dy : s_py;
+    float r = sqrtf((x - cx) * (x - cx) + (y - cy) * (y - cy));
+    float D = (s_dreamOther ? s_dD : s_D) + r;
     uint8_t mat = 0;
     float z = terrainShape(x, y, D, &mat);
     float zx = terrainShape(x + 1.2f, y, D, nullptr), zy = terrainShape(x, y + 1.2f, D, nullptr);
@@ -141,8 +145,8 @@ static void dreamCell(int ix, int iy) {
 }
 
 void terrainInit(float px, float py, float D) {
-    if (!s_h) s_h = (int16_t*)core::memFast(TG_N * TG_N * sizeof(int16_t));
-    if (!s_m) s_m = (uint8_t*)core::memFast(TG_N * TG_N);
+    core::worldArray(s_h, TG_N * TG_N, true);   // (the world's: given back when the sea is left)
+    core::worldArray(s_m, TG_N * TG_N, true);
     s_px = px; s_py = py; s_D = D;
     s_ox = (int)floorf(px / TG_CELL) - TG_N / 2;
     s_oy = (int)floorf(py / TG_CELL) - TG_N / 2;

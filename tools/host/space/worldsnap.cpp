@@ -49,6 +49,8 @@ int main() {
   for (int k = 0; k < 3; k++) { transitT = T[k + 1]; char nm[32]; snprintf(nm, sizeof nm, "w%02d_sub_drop_%d", 13 + k, k); snap(nm); }
   // the pilot's records: the worlds log, the license, and selling it all at a station board
   descent = DS_NONE; transitT = 0.f; bannerUntil = 0;
+  core::logCredit(1, 0x5C42u, "XANVI CLIMBER", "MANTIS-3457", "MANTIS-3458");   // two species logged with another pilot (signals)
+  core::logCredit(1, 0x5C61u, "ORTH FLUTTERWING", "MANTIS-3458", "");
   statusOpen = true; statusPage = 2; snap("w16_worlds_log");
   statusPage = 0; snap("w17_license"); statusOpen = false;
   int st = -1; for (int i = 0; i < MAX_OBJ; i++) if (objs[i].kind == K_STATION) st = i;

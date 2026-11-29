@@ -110,7 +110,7 @@ static const char* const TAIL_NM[TAIL_N] = {"down", "flag", "flick"};
 static int s_loaded = 0;
 
 static inline bool creatureIdx(uint8_t p) { return p == 0 || (p >= 144 && p < 160) || (p >= 208 && p < 224); }
-static Spr alloc(int w, int h) { Spr s; s.w = (uint8_t)w; s.h = (uint8_t)h; s.px = (uint8_t*)core::memSlow((size_t)w * h); return s; }
+static Spr alloc(int w, int h) { Spr s; s.w = (uint8_t)w; s.h = (uint8_t)h; s.px = (uint8_t*)core::worldTake((size_t)w * h, false); return s; }   // the world's: all given back when it's left
 static Spr copySpr(const Spr& a) { Spr s = alloc(a.w, a.h); if (s.px && a.px) memcpy(s.px, a.px, (size_t)a.w * a.h); s.ax = a.ax; s.ay = a.ay; s.tx = a.tx; s.ty = a.ty; s.k = a.k; return s; }
 static Spr fromRows(const char* const* rows, int n, uint8_t (*colour)(char)) {
     int w = (int)strlen(rows[0]);
@@ -219,7 +219,8 @@ static void derive() {
 static Spr part(const char* const* rows, int n, int ax, int ay, uint8_t (*colour)(char)) { Spr s = fromRows(rows, n, colour); s.ax = (int8_t)ax; s.ay = (int8_t)ay; return s; }
 
 void creaturesBuiltIn(uint8_t (*colour)(char), uint8_t (*bone)(char)) {
-    if (!s_d) s_d = new DeerSets();
+    if (!s_d) core::worldNew(s_d, false);   // (the world's; built fresh every visit)
+    if (!s_d) return;
     // mid poses, then far (half size) and near (the mid at 2x)
     for (const PoseArt& p : MID_POSES) {
         Spr s = fromRows(p.rows, 22, colour);
@@ -293,7 +294,7 @@ static ModSet* s_mods[BESTIARY_N];
 
 int creaturesLoadMods() {
     if (!storageReady() || !s_d) return 0;
-    if (!s_buf) s_buf = (uint8_t*)core::memSlow(BUF_CAP);
+    if (!s_buf) core::worldAlloc((void**)&s_buf, BUF_CAP, false);
     if (!s_buf) return 0;
     int taken = 0;
     char p[96];
@@ -306,7 +307,8 @@ int creaturesLoadMods() {
                 snprintf(p, sizeof p, "/mp-sprites/%s/%s_%s.mps", e.id, e.anim[an], TIER_NM[t]);
                 size_t n; Anim a;
                 if (!storageReadFile(p, s_buf, BUF_CAP, &n) || !parseMps(s_buf, n, a, 1, false)) continue;
-                if (!s_mods[i]) s_mods[i] = new ModSet();
+                if (!s_mods[i]) core::worldNew(s_mods[i], false);
+                if (!s_mods[i]) continue;
                 s_mods[i]->a[an][t] = a;
                 taken++;
             }

@@ -877,7 +877,7 @@ struct Item { float d2; uint16_t idx; uint8_t kind; };
 static Item* s_items = nullptr;
 static constexpr int MAXI = FIELD_N + CRIT_N + SCHOOL_N;
 
-void propsInit() { if (!s_items) s_items = (Item*)core::memFast(sizeof(Item) * MAXI); }
+void propsInit() { core::worldArray(s_items, MAXI, true); }
 
 void drawProps() {
     if (!s_items) return;

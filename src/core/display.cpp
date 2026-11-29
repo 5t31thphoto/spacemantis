@@ -38,10 +38,27 @@ uint16_t* overlayBuffer() {
     return s_ov;
 }
 void overlayClear() { if (overlayBuffer()) memset(s_ov, 0, DW * DH * sizeof(uint16_t)); }   // (overlayBuffer waits)
+void overlayDissolve(float k, uint16_t c) {
+    uint16_t* o = overlayBuffer();
+    int lvl = (int)(k * 16.f);
+    if (!o || lvl <= 0) return;
+    if (!c) c = 0x0821;                                   // (0 is see-through)
+    for (int y = 0; y < DH; y += 2) {
+        const uint8_t* b = &BAYER[((y >> 1) & 3) * 4];
+        uint16_t* r0 = o + y * DW; uint16_t* r1 = r0 + DW;
+        for (int x = 0; x < DW; x += 2)
+            if (lvl >= 16 || b[(x >> 1) & 3] < lvl) { r0[x] = r0[x + 1] = c; r1[x] = r1[x + 1] = c; }
+    }
+}
 void overlayEnable(bool on) {
     s_ovOn = on && overlayBuffer();
     if (!s_ovOn) return;
     for (int y = 0; y < DH; y++) { s_ovRow[y] = 0; for (int x = 0; x < DW; x++) if (s_ov[y * DW + x]) { s_ovRow[y] = 1; break; } }
+}
+void overlayEnableRows(int y0, int y1) {
+    s_ovOn = overlayBuffer() != nullptr;
+    if (!s_ovOn) return;
+    for (int y = 0; y < DH; y++) s_ovRow[y] = y >= y0 && y <= y1;
 }
 bool overlayEnabled() { return s_ovOn; }
 

@@ -25,12 +25,16 @@
 #include "../core/font.h"
 #include "../core/noise.h"
 #include "../core/haptics.h"
+#include "../core/beams.h"
 #ifndef HOST
 #include <Preferences.h>
 #endif
 
 static float totalDistance = 0.0f;
 static float currentYaw = 0.0f;
+#ifdef HOST
+static float s_hostWalk = -1.f;             // (films: the walking speed a pilot holds; -1: the controls')
+#endif
 static float currentSpeed = 0.0f;
 static bool wasBumped = false;
 static bool introBell = false;
@@ -57,6 +61,7 @@ static uint32_t s_t0 = 0;               // millis() when this world began: its c
 static uint32_t s_prevUs = 0;
 static bool s_prevInit = false;
 #include "visit.inc"
+#include "duo.inc"
 
 static void saveMute(bool m) { core::settingMuteSave(m); }      // one sound switch for the whole game (core/settings.h)
 
@@ -78,6 +83,7 @@ static void serviceTouch() {
         else if (abs(td.x - touchX0) + abs(td.y - touchY0) > 14) touchDown = 0;          // a drag, not a hold
         else if (!longFired && now - touchDown > 650) {
             longFired = true;
+            if (duoHold(touchX0, touchY0)) { touchDown = 0; return; }   // held on the other pilot's card: an offer, not mute
             bool m = !mp::audioMuted();
             mp::audioSetMuted(m);
             saveMute(m);
@@ -120,6 +126,9 @@ static void frame() {
 
     bool trying = false;
     mp::updateControls(dt, currentYaw, currentSpeed, trying);   // calls M5.update()
+#ifdef HOST
+    if (s_hostWalk >= 0.f) { currentSpeed = s_hostWalk; trying = s_hostWalk > 0.f; }   // (films: a pilot's walk, see hostWalk)
+#endif
     if (mp::fishingActive() || mp::wallActive() || mp::jarActive() || s_leave != LV_NONE) { currentSpeed = 0.f; trying = false; }   // the rod is out / the wall or the jar is up: tilts don't walk
     serviceTouch();
     if (M5.BtnB.wasHold()) {                                  // middle button, held: the flashlight
@@ -150,6 +159,7 @@ static void frame() {
     }
     totalDistance += moved;
     mp::journeyUpdate(totalDistance, currentYaw, moved);
+    duoStep(dt);                                              // the other pilot (signals): their dream may be ours
     bool stopped = bumped && moved < want * 0.35f;
     if (stopped && !wasBumped) { hx::bump(); mp::sfxBump(bumpKind()); }
     wasBumped = stopped;
@@ -162,6 +172,7 @@ static void frame() {
         if (s_leave != LV_NONE) {}                                          // the ship is coming: nothing else now
         else if (mp::jarActive()) mp::jarTap(tapX, tapY);
         else if (mp::wallActive()) mp::wallTap(tapX, tapY);
+        else if (duoTap(tapX, tapY)) {}                                     // the other pilot: a wave, or taking their offer
         else if (mp::bugsTryCatch(tapX, tapY)) {                           // a bug first
             int k = mp::bugsLastCaught();
             logCatch(0xB06000u + (uint32_t)(k < 0 ? 0 : k), 25, "SPECIMEN JARRED", false, true);
@@ -176,7 +187,7 @@ static void frame() {
         uint8_t fs = mp::fishingView().state;
         if (fs == mp::FS_LANDED && prevFishState != mp::FS_LANDED) {
             if (s_ovDirty) { core::overlayClear(); s_ovDirty = false; }
-            mp::trophyBuild(mp::fishingSpec()); core::overlayEnable(true); landedAt = millis(); trophySaved = false;
+            mp::trophyBuild(mp::fishingSpec()); core::overlayEnable(true); s_ovClean = false; landedAt = millis(); trophySaved = false;
             const mp::FishSpec& f = mp::fishingSpec();
             logCatch(0xF15400u + f.family * 8u + f.tier, (uint16_t)(30 + 15 * f.tier), "SPECIMEN LANDED", true, false);
         }
@@ -185,7 +196,7 @@ static void frame() {
         prevFishState = fs;
     }
 
-    int bolts = mp::fieldTick(currentYaw, totalDistance, t, dt, walkSpeed, sc.stillFor);
+    int bolts = duoMirroring() ? 0 : mp::fieldTick(currentYaw, totalDistance, t, dt, walkSpeed, sc.stillFor);   // (their creatures, when mirroring)
     for (int i = 0; i < bolts; i++) {
         uint8_t kind; float d;
         mp::fieldBolt(i, kind, d);
@@ -230,6 +241,7 @@ static void frame() {
         else mp::renderMuteIcon(mp::audioMuted(), a);
     }
     if (showFps) mp::renderFps((int)(fpsAvg + 0.5f));
+    if (!mp::jarActive()) duoHud();                         // the compass (and the other pilot on it)
     visitFrame(dt);
     core::displayPresent();
 }
@@ -274,6 +286,7 @@ void planetEnter(const core::Ticket& tk) {
     s_t0 = millis();
     worldInit(tk.recipe.seed | 1u, &tk.recipe);
     leaveReset();
+    duoReset();
 }
 void planetFrame() { frame(); }
 void planetLeave() {
@@ -288,6 +301,53 @@ void planetLeave() {
 #ifdef HOST
 namespace mp {
 void hostCallShip() { callShip(); }
+// films: where both astronauts are (x, y, -, yaw), a pilot's walk (turning at the controls' own pace, a speed held),
+// the time of day, the flashlight
+void hostPoses(float* me, float* them) {
+    float x, y; mp::fieldWorldPos(x, y);
+    me[0] = x; me[1] = y; me[2] = 0.f; me[3] = currentYaw;
+    them[0] = S.them.x; them[1] = S.them.y; them[2] = 0.f; them[3] = S.them.yaw;
+}
+void hostWalk(float yaw, float speed, float dt) {
+    static float r = 0.f;
+    r += (fmaxf(-1.6f, fminf(1.6f, core::wrapPi(yaw - currentYaw) * 2.f)) - r) * (1.f - expf(-dt / 0.2f));
+    currentYaw = core::wrapPi(currentYaw + r * dt); mp::setYaw(currentYaw);
+    s_hostWalk = speed;
+}
+void hostWalkRelease() { s_hostWalk = -1.f; }
+void hostTimeOfDay(float tod) { core::setTimeOfDay(tod, (millis() - s_t0) / 1000.f, totalDistance); }
+void hostFlashlight(bool on) { mp::renderSetFlashlight(on); }
+// the surface duo (tools/host/game/duoland)
+const char* hostDuoState() {
+    static char b[200];
+    float x, y; mp::fieldWorldPos(x, y);
+    snprintf(b, sizeof b, "duo=%d here=%d leader=%d together=%d live=%d dist=%.1f have=%d confirmed=%d theirScans=%d fish=%d bugs=%d waves=%d card=%d t=%.1f D=%.1f",
+             S.on, S.here, S.leader, s_duo.together, s_duo.live, S.here ? duoDist() : -1.f, s_duo.haveN, S.confirmedN, S.theirScanN,
+             core::g_ticket.haul.fish, core::g_ticket.haul.bugs, S.seenGesture, s_duo.cardX1 > s_duo.cardX0, (millis() - s_t0) / 1000.f, totalDistance);
+    return b;
+}
+void hostDuoNudge(float dx, float dy) { float x, y; mp::fieldWorldPos(x, y); mp::fieldSetWorldPos(x + dx, y + dy); }
+void hostDuoNear(int& n, uint32_t& x) {   // the things within 9 m of the follower (in world coordinates), on either device
+    float cx, cy; mp::fieldWorldPos(cx, cy);
+    if (S.leader == 1) { cx = S.them.x; cy = S.them.y; }
+    float mx, my; mp::fieldWorldPos(mx, my);
+    const mp::FieldObj* o = mp::fieldObjects(); n = 0; x = 0;
+    for (int i = 0; i < mp::FIELD_N; i++) {
+        if (o[i].type == mp::OBJ_NONE) continue;
+        float wx = o[i].x + mx - cx, wy = o[i].y + my - cy;
+        if (wx * wx + wy * wy < 81.f) { n++; x ^= o[i].seed * 2654435761u + o[i].type; }
+    }
+}
+void hostDuoScan(uint32_t key) { logCatch(key, 35, "TEST CREATURE", false, false); duoScanned(key, "TEST CREATURE"); }
+void hostDuoGiveFish() { core::g_ticket.haul.fish = 1; duoOffer(); }
+bool hostDuoTake() { if (S.offerT <= 0.f) return false; duoTake(); return true; }
+void hostDuoWave() { duoWave(); }
+void hostDuoFace() { float x, y; mp::fieldWorldPos(x, y); float a = atan2f(S.them.y - y, S.them.x - x); mp::setYaw(a); currentYaw = a; }
+const char* hostDuoCredit(uint32_t key) {
+    static char b[80]; const core::Credit* c = core::logCreditFor(core::g_ticket.worldKey, key);
+    snprintf(b, sizeof b, "%s found=%s confirmed=%s", c ? c->name : "-", c ? c->found : "-", c ? c->confirmed : "-");
+    return b;
+}
 const char* hostScanState() { static char b[80]; snprintf(b, sizeof b, "scanI=%d t=%.2f toast=%s/%s", s_scanI, s_scanT, s_toast[0], s_toast[1]); return b; }
 bool hostScanAny() {   // read the first creature in view, as a tap on it would
     int best = -1, bx = 0, by = 0, bd = 1 << 30;

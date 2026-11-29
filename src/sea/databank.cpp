@@ -2,6 +2,7 @@
 // flash with others (see README, "Footprint").
 #pragma GCC optimize("Os")
 #include "databank.h"
+#include "cockpit.h"
 #include "../core/settings.h"
 #include "../core/display.h"
 #include "../core/font.h"
@@ -146,6 +147,7 @@ void cardOpen(uint8_t kind, uint8_t arg, bool fresh) {
     const uint16_t BG = core::rgb565(6, 18, 26), EDGE = core::rgb565(70, 190, 190), TXT = core::rgb565(200, 236, 232), DIM = core::rgb565(70, 110, 120), AMB = core::rgb565(255, 196, 90);
     char b[64];
     s_card = kind;
+    cockpitInvalidate();                        // (the card takes the whole overlay: the canopy repaints after)
     if (kind != CARD_SCAN && (s_deep > s_savedDeep + 1.f)) save();
     if (kind == CARD_SCAN) {
         frame(o, 18, 150, 284, 78, BG, fresh ? AMB : EDGE);
@@ -184,7 +186,7 @@ void cardOpen(uint8_t kind, uint8_t arg, bool fresh) {
         if (st > 0 && sc.biome < B_ORDINARY_N) { snprintf(b, sizeof b, "HELD THIS HEADING: %d OF 3 PLACES", st > 3 ? 3 : st); core::uiText(o, OW, OH, 22, y, b, DIM, 1); y += 13; }
         snprintf(b, sizeof b, "SCANNED %d OF %d", databankCount(), SPECIES_N); core::uiText(o, OW, OH, 22, y, b, DIM, 1);
         if (g_recallChip) {   // down from the ship: the way home
-            const uint16_t PLUM = core::rgb565(120, 30, 100), CY = core::rgb565(120, 240, 255);
+            const uint16_t PLUM = core::rgb565(93, 0, 93), CY = core::rgb565(90, 235, 220);   // the sub's beam colours
             frame(o, RECALL_X, RECALL_Y, RECALL_W, RECALL_H, PLUM, CY);
             centred(o, RECALL_Y + 7, "RECALL SUB", CY, 1);
         }
@@ -197,6 +199,7 @@ void cardClose() {
     s_card = CARD_NONE;
     core::overlayEnable(false);
     core::overlayClear();
+    cockpitInvalidate();
 }
 uint8_t cardKind() { return s_card; }
 bool g_recallChip = false;

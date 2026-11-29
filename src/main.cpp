@@ -8,7 +8,7 @@
 #include "core/world.h"
 #include "core/mem.h"
 
-namespace sm { void spaceBoot(); void spaceFrame(); void spaceReturn(); }
+namespace sm { void spaceBoot(); void spaceFrame(); void spaceReturn(); void spaceBackground(); }
 namespace mp { void planetEnter(const core::Ticket& tk); void planetFrame(); void planetLeave(); }
 namespace sea { void seaEnter(const core::Ticket& tk); void seaFrame(); void seaLeave(); }
 
@@ -35,8 +35,8 @@ void setup() {
 
 void loop() {
     switch (s_world) {
-        case core::W_PLANET: mp::planetFrame(); break;
-        case core::W_SEA: sea::seaFrame(); break;
+        case core::W_PLANET: mp::planetFrame(); sm::spaceBackground(); break;   // (the other pilot, if any, still hears you)
+        case core::W_SEA: sea::seaFrame(); sm::spaceBackground(); break;
         default: sm::spaceFrame(); break;
     }
     uint8_t next = core::worldPending();
